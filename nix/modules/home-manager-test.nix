@@ -38,7 +38,6 @@ let
       ];
     };
   term = {
-    enable = true;
     font = "Fira Code";
     theme = "Nord";
   };
@@ -59,7 +58,7 @@ let
 
   # The home's derivation, not built here.
   recipe = home: builtins.unsafeDiscardOutputDependency home.activationPackage.drvPath;
-  plain = homeOn null { };
+  plain = homeOn null { enable = false; };
 in
 assert home.config.warnings == [ ];
 assert warnings true == [ ];

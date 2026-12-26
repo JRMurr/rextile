@@ -42,11 +42,15 @@ in
     };
 
     terminal = lib.mkPackageOption pkgs "ghostty" {
-      extraDescription = "Each Rex block opens in it with options only Ghostty takes, so it must be a Ghostty.";
+      extraDescription = "It must be a Ghostty: `rextile-term` takes its themes, and without `term.enable` each Rex block opens in it.";
     };
 
     term = {
-      enable = lib.mkEnableOption "rextile's own terminal for every pane and question, in place of Ghostty. It is experimental";
+      enable =
+        lib.mkEnableOption "rextile's own terminal for every pane and question, in place of Ghostty"
+        // {
+          default = true;
+        };
 
       package = lib.mkOption {
         type = lib.types.package;

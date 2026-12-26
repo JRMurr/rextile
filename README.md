@@ -4,9 +4,9 @@
 normal windows in Hyprland or sway, so your window manager does the tiling and your usual keys work
 on them.
 
-Each pane is a Ghostty window. Each Rex tab gets its own workspace: a special one on Hyprland, a
-regular one on sway. Your programs run in the Rex server, so closing a window or restarting
-rextile doesn't stop them.
+Each pane is a window of `rextile-term` or Ghostty. Each Rex tab gets its own workspace: a special
+one on Hyprland, a regular one on sway. Your programs run in the Rex server, so closing a window or
+restarting rextile doesn't stop them.
 
 It also has a bar widget that shows which tabs need you, and a launcher mode, both for
 DankMaterialShell. Other bars can read the same data as JSON.
@@ -229,7 +229,7 @@ instead.
 ## Config
 
 `~/.config/rextile/config.toml`. Only `server` is required, and `--server` or `REX_SERVER` can set
-it instead. The home-manager module writes this file from `settings` and `terminal`.
+it instead. The Nix modules write this file from `settings`, `terminal` and `term`.
 
 ```toml
 server = "unix:///run/user/<user id>/rex/server.sock"
@@ -258,12 +258,12 @@ and tmux, so use it only for the browser:
 ```
 
 rextile has a terminal of its own, `rextile-term`, which will one day replace Ghostty. It shows every
-type of pane, ligatures and pictures included, and the questions Rex's actions ask. To try it, set
-this in the Nix modules, and remove it to go back:
+type of pane, ligatures and pictures included, and the questions Rex's actions ask. The Nix modules
+use it by default:
 
 ```nix
 services.rextile.term = {
-  enable = true;
+  enable = true; # `false` for Ghostty
   font = "Fira Code"; # as `fc-list : family` names it; by default the system's monospace font
   theme = "Nord"; # as Ghostty's `theme` takes it; by default the colors of your Ghostty config
 };
