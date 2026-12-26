@@ -220,6 +220,8 @@ impl Daemon {
             self.floated.placed.remove(&address);
             return Ok(Left::OutsideItsTab);
         }
+        // The drag raised it, maybe over blocks of its own layer.
+        self.floated.stacked.remove(&home);
 
         // The layer's other blocks go along.
         let beside = tab
@@ -238,6 +240,7 @@ impl Daemon {
         }
 
         let Some(now) = self.wm.moved(&address, float.area).await? else {
+            self.float().await;
             return Ok(Left::Inside);
         };
         let goes = whole.follow(float.area, now);

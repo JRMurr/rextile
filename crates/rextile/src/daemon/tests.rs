@@ -778,6 +778,32 @@ async fn floating_blocks_follow_rexs_order() {
     assert_eq!(rig.wm.floated(), placed, "moved for nothing");
 }
 
+/// The window manager raises a window that is dragged, though Rex has its layer in front already.
+#[tokio::test]
+async fn a_dragged_float_goes_back_behind_its_layers_other_block() {
+    const HALVES: [[f64; 4]; 2] = [[0.2, 0.2, 0.3, 0.6], [0.5, 0.2, 0.3, 0.6]];
+
+    let mut first = layers(&[BLOCK], &[FLOATED]);
+    let half = |block: &str, rect: [f64; 4]| json!({"block_id": block, "rect": rect});
+    first[1]["layout"] = json!({"split": {
+        "direction": "horizontal", "ratio": 0.5,
+        "before": half(FLOATED, HALVES[0]), "after": half(OVER, HALVES[1]),
+    }});
+    first[1]["blocks"] = json!([FLOATED, OVER].map(|block| {
+        json!({"block_id": block, "label": "shell", "creator_name": TERMINAL_CREATOR})
+    }));
+    let (rig, _) = layered("float-pair", first, |_, _, _| {}).await;
+    let order = [
+        (block_class(FLOATED), HALVES[0].into()),
+        (block_class(OVER), HALVES[1].into()),
+    ];
+    eventually("both to float", || rig.wm.floats() == order).await;
+
+    // Raised, but not moved.
+    rig.wm.drag(FLOATED, HALVES[0].into());
+    eventually("the order to be Rex's again", || rig.wm.floats() == order).await;
+}
+
 /// A minimized block runs on with its window out of the tab, stays listed, and gets the window
 /// back when Rex restores it.
 #[tokio::test]
