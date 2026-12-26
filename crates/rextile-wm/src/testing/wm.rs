@@ -365,6 +365,14 @@ impl Wm for FakeWm {
             state.end_zoom(tab);
         }
         state.shown = Some(tab.into());
+        // None is there to have it.
+        if !state
+            .windows
+            .iter()
+            .any(|w| w.hidden.as_deref() == Some(tab))
+        {
+            state.focused = None;
+        }
         state.tell(Event::TabShown(Some(tab.into())));
         Ok(())
     }

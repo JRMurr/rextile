@@ -368,6 +368,7 @@ impl Daemon {
             self.host_of(&to) == host,
             "{to} is on another server than {tab}"
         );
+        let focused = self.focused_block().await.ok().map(|(_, block)| block);
         let moved: Value = self
             .rex(&host)?
             .call(
@@ -381,9 +382,25 @@ impl Daemon {
                 }),
             )
             .await?;
-        self.reveal(&host, &[&session, &to], workspace(&to, &tab))
-            .await?;
+        let home = workspace(&to, &tab);
+        self.reveal(&host, &[&session, &to], home.clone()).await?;
+        self.refocus(&home, focused).await?;
         Ok(moved)
+    }
+
+    /// Focus the pane that had it in a tab just moved, or else its first: none gets it by moving
+    /// into a tab on screen.
+    async fn refocus(&self, tab: &str, focused: Option<String>) -> Result<()> {
+        let Some((_, window)) = self.sessions.at(tab) else {
+            return Ok(());
+        };
+        let focused = focused.filter(|block| window.drawn().any(|b| b == block));
+        let block = focused.as_ref().or_else(|| window.drawn().next());
+        // One that is yet to open takes it by itself.
+        match block.and_then(|block| self.window_of(block)) {
+            Some(window) => self.wm.give_focus(&window.address).await,
+            None => Ok(()),
+        }
     }
 
     /// Label a tab, if the target is one's ID, or else a session.

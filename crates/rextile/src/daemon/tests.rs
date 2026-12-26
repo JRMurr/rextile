@@ -331,6 +331,55 @@ async fn a_refused_view_leaves_other_sessions_working() {
     rig.until(|listing| listing.contains(SESSION)).await;
 }
 
+/// It is shown before its windows are there, so nothing has the focus then.
+#[tokio::test]
+async fn a_moved_tab_keeps_the_focused_pane() {
+    const OTHER: &str = "session:00000000-0000-0000-0000-0000000000a0";
+    const BESIDE: &str = "block:00000000-0000-0000-0000-00000000dddd";
+
+    let moved = AtomicBool::new(false);
+    let rig = Rig::start("move-focus", move |method, payload| {
+        let holder = match moved.load(Ordering::SeqCst) {
+            true => OTHER,
+            false => SESSION,
+        };
+        match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [
+                {"session_id": SESSION}, {"session_id": OTHER},
+            ]})),
+            "session.view" => {
+                let session = payload["session_id"].as_str().unwrap();
+                let mut view = view(session, TAB, &[BLOCK, BESIDE]);
+                if session != holder {
+                    view["windows"] = json!([]);
+                }
+                view["revision"] = json!(1 + u32::from(holder == OTHER));
+                Answer::Ok(view)
+            }
+            "session.transfer_window" => {
+                moved.store(true, Ordering::SeqCst);
+                Answer::Ok(json!({}))
+            }
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION) && listing.contains(OTHER))
+        .await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    let class = block_class(BESIDE);
+    rig.wm.focus(Some(&class));
+
+    let to_other = MoveTab {
+        tab: TAB.into(),
+        before: None,
+        to: Some(OTHER.into()),
+    };
+    send(&Request::MoveTab(to_other)).await.unwrap();
+    assert!(rig.wm.classes(&workspace(OTHER, TAB)).contains(&class));
+    assert_eq!(rig.wm.focused_class(), Some(class));
+}
+
 /// A label two sessions share names neither, whatever is asked of it.
 #[tokio::test]
 async fn a_shared_label_is_refused() {

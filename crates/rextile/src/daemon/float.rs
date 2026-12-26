@@ -111,7 +111,7 @@ impl Daemon {
         self.floated.returning = None;
     }
 
-    fn window_of(&self, block: &str) -> Option<&Placed> {
+    pub(super) fn window_of(&self, block: &str) -> Option<&Placed> {
         let class = block_class(block);
         self.windows.iter().find(|w| w.class == class)
     }

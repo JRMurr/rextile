@@ -167,6 +167,10 @@ pkgs.testers.runNixOSTest {
       def focus(block):
           dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
 
+      def focused_class():
+          """The class of the focused window."""
+          return json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class")
+
       def wait_share(block, share):
           """Until the block's window takes `share` of the width."""
           machine.wait_until_succeeds(
@@ -1044,6 +1048,12 @@ pkgs.testers.runNixOSTest {
               timeout=10 * PATIENCE,
           )
           wait_panes(3)
+
+          # From the screen, it keeps the focus.
+          rextile(f"show {second}")
+          wait_for(lambda: focused_class() == block_class(block), "the tab to be focused")
+          rextile(f"move-tab {second} --to mover")
+          wait_for(lambda: focused_class() == block_class(block), "the moved tab to be focused")
 
           rextile("kill mover")
           rextile("kill keeper")
