@@ -492,10 +492,19 @@ enum Pace {
     Overlapping,
 }
 
-/// Whatever the user and other clients do, the windows end up as Rex has them.
+#[hegel::test(test_cases = 20)]
+fn the_windows_follow_rex(tc: hegel::TestCase) {
+    follow(&tc);
+}
+
 #[hegel::test(test_cases = 150)]
 #[ignore = "takes a while; the rextile-rex check runs it"]
 fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
+    follow(&tc);
+}
+
+/// Whatever the user and other clients do, the windows end up as Rex has them.
+fn follow(tc: &hegel::TestCase) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -508,7 +517,7 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
         let pace = tc.draw(gs::sampled_from(vec![Pace::Settling, Pace::Overlapping]));
         let (mut rig, rex) = start_with("anything", first).await;
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(10)) {
-            step(&tc, &mut rig, &rex, pace).await;
+            step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {
                 settled(&rig, &rex).await;
             }
