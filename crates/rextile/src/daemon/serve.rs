@@ -449,6 +449,7 @@ impl Daemon {
             .clone();
 
         self.wm.move_to(&address, &home).await?;
+        self.floated.displaced(&address);
         self.apply(home, Visibility::Shown).await
     }
 

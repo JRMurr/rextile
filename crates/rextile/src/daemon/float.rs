@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use super::Daemon;
 use super::arrange::request;
 use crate::model::{
-    Area, Direction, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, block_class, class_block,
-    workspace,
+    Area, Direction, Float, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, block_class,
+    class_block, workspace,
 };
 use crate::wm::Placed;
 
@@ -42,6 +42,11 @@ pub(super) struct Floated {
 }
 
 impl Floated {
+    /// A window was moved from here, so it isn't where it was put: have it placed anew.
+    pub(super) fn displaced(&mut self, address: &str) {
+        self.placed.remove(address);
+    }
+
     /// How to tile a tab's floating block: where it was, while its neighbour is there, else
     /// beside the last tiled one.
     fn home(&self, tab: &Window, block: &str) -> Result<Intent> {
@@ -209,7 +214,7 @@ impl Daemon {
             return Ok(Left::Inside);
         };
         let home = workspace(&session.id, &tab.id);
-        let session = session.id.clone();
+        let (session, tab) = (session.id.clone(), tab.clone());
         let float = tab.floats.iter().find(|float| float.block == block);
         let (Some(float), Some(window)) = (float.cloned(), self.window_of(block)) else {
             return Ok(Left::Inside);
@@ -223,6 +228,22 @@ impl Daemon {
         // The drag raised it, maybe over blocks of its own layer.
         self.floated.stacked.remove(&home);
 
+        let told = self.tell_place(&session, &tab, &float, &address).await;
+        if told.is_err() {
+            self.floated.displaced(&address);
+        }
+        self.float().await;
+        told.map(|()| Left::Inside)
+    }
+
+    /// Have Rex raise the layer of a float the user left in its tab, and put it there.
+    async fn tell_place(
+        &mut self,
+        session: &str,
+        tab: &Window,
+        float: &Float,
+        address: &str,
+    ) -> Result<()> {
         // The layer's other blocks go along.
         let beside = tab
             .floats
@@ -235,32 +256,27 @@ impl Daemon {
             .last()
             .is_some_and(|front| front.layer != float.layer)
         {
-            self.change::<Value>(&session, "session.raise_layer", args.clone())
+            self.change::<Value>(session, "session.raise_layer", args.clone())
                 .await?;
         }
 
-        let Some(now) = self.wm.moved(&address, float.area).await? else {
-            self.float().await;
-            return Ok(Left::Inside);
+        let Some(now) = self.wm.moved(address, float.area).await? else {
+            return Ok(());
         };
         let goes = whole.follow(float.area, now);
         let fits = goes.fitted();
         // As it is, unless it is to be placed anew.
-        self.floated.placed.remove(&address);
+        self.floated.displaced(address);
         if fits == goes {
-            self.floated.placed.insert(address.clone(), (home, now));
+            let home = workspace(session, &tab.id);
+            self.floated.placed.insert(address.into(), (home, now));
         }
 
         let mut args = args;
         args["bounds"] = json!([fits.x, fits.y, fits.width, fits.height]);
-        let resized = self
-            .change::<Value>(&session, "session.resize_layer", args)
-            .await;
-        if resized.is_err() {
-            self.floated.placed.remove(&address);
-            self.float().await;
-        }
-        resized.map(|_| Left::Inside)
+        self.change::<Value>(session, "session.resize_layer", args)
+            .await?;
+        Ok(())
     }
 
     async fn tile(&mut self) {
