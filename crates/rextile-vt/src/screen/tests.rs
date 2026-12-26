@@ -520,13 +520,15 @@ fn paint_restores_any_terminal_state(tc: hegel::TestCase) {
     source.vt_write(output.as_bytes());
     tc.note(&format!("output: {:?}", output));
 
-    const RESTORE_CURSOR_LATER: &str = "\x1b8";
+    // Leaving the alternate screen does too, even from the primary one.
+    const RESTORE_CURSOR_LATER: [&str; 2] = ["\x1b8", "\x1b[?1049l"];
     let stream = ghostty_vt::snapshot::encode(&source).unwrap();
     let later: String = (0..tc.draw(integers::<usize>().max_value(10)))
         .map(|_| draw_output(&tc, cols, rows))
         .collect();
     tc.note(&format!("later: {:?}", later));
-    tc.assume(!(source.is_cursor_pending_wrap().unwrap() && later.contains(RESTORE_CURSOR_LATER)));
+    let restores = RESTORE_CURSOR_LATER.iter().any(|s| later.contains(s));
+    tc.assume(!(source.is_cursor_pending_wrap().unwrap() && restores));
     let mut primary = decode(&stream);
     primary.vt_write(LEAVE_ALT_SCREEN);
     tc.assume(!waits_over_styled_blank(&source) && !waits_over_styled_blank(&primary));
