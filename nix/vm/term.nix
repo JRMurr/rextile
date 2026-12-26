@@ -18,12 +18,20 @@ pkgs.testers.runNixOSTest {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      term.theme = "Nord";
+      term = {
+        theme = "Nord";
+        font = "Fira Code";
+      };
       settings = {
         server = base.rexSocket;
         spawn_timeout_secs = 300;
       };
     };
+    # The second for what the first lacks.
+    fonts.packages = [
+      pkgs.fira-code
+      pkgs.dejavu_fonts
+    ];
     environment.systemPackages = [
       pkgs.grim
       pkgs.wl-clipboard
@@ -228,6 +236,25 @@ pkgs.testers.runNixOSTest {
 
         machine.succeed("as-user systemctl --user kill --kill-whom=main -s CONT rex-server")
         wait_for(lambda: RED in pixels(*area()), "the pane as before", 30)
+
+    with subtest("a character of another font stays in its cell"):
+        circle = r"clear; printf '[\e[38;2;255;0;0m◌\e[0m]\n[◌]\n'"
+        machine.succeed(f"cat > /tmp/circle <<'EOF'\n{circle}\nEOF")
+        rex(f"send -b {block} --submit '. /tmp/circle'")
+        wait_for(lambda: "[◌]\n[◌]" in shown(), "the circles")
+        time.sleep(SLOW)
+        machine.screenshot("circle")
+
+        def reddish(x, width):
+            """Whether part of the first line has red in it."""
+            colors = [bytes.fromhex(color) for color in pixels(x, top, width, 16)]
+            return any(red > green + 40 for red, green, _ in colors)
+
+        left, top, width, _ = area()
+        cell = width // columns()
+        assert reddish(left + cell, cell), "no circle"
+        after = left + 2 * cell + 3
+        assert not reddish(after, cell), "the circle runs into the bracket"
 
     with subtest("a paste of several lines waits for Enter"):
         paste = "-M ctrl -M shift -k v -m shift -m ctrl"

@@ -76,15 +76,20 @@ pub struct Look {
 pub struct Word {
     pub text: String,
     pub look: Look,
-    /// Where each cell's text starts in `text`, and its column.
-    cells: Vec<(usize, u16)>,
+    /// Where each cell's text starts in `text`, and its columns: two for a wide character.
+    cells: Vec<(usize, Range<u16>)>,
 }
 
 impl Word {
-    /// The column of the cell that the byte at `index` is in.
-    pub fn column(&self, index: usize) -> u16 {
+    /// The columns of the cell that the byte at `index` is in.
+    pub fn columns(&self, index: usize) -> Range<u16> {
         let after = self.cells.partition_point(|&(start, _)| start <= index);
-        self.cells[after.saturating_sub(1)].1
+        self.cells[after.saturating_sub(1)].1.clone()
+    }
+
+    /// The first of them.
+    pub fn column(&self, index: usize) -> u16 {
+        self.columns(index).start
     }
 }
 
@@ -648,7 +653,8 @@ impl<'a> Painter<'a> {
         } else {
             text
         };
-        self.text(cell, column, look(&style, color), style.invisible)?;
+        let end = column + if wide == CellWide::Wide { 2 } else { 1 };
+        self.text(cell, column..end, look(&style, color), style.invisible)?;
         if cursor {
             self.open = false;
         }
@@ -703,7 +709,7 @@ impl<'a> Painter<'a> {
     fn text(
         &mut self,
         cell: &CellIteration,
-        column: u16,
+        columns: Range<u16>,
         look: Look,
         invisible: bool,
     ) -> Result<()> {
@@ -715,16 +721,16 @@ impl<'a> Painter<'a> {
             return Ok(());
         }
 
-        let joins = self.open && self.under != Some(column);
+        let joins = self.open && self.under != Some(columns.start);
         match self.row.words.last_mut() {
             Some(word) if joins && word.look == look => {
-                word.cells.push((word.text.len(), column));
+                word.cells.push((word.text.len(), columns));
                 word.text.push_str(&text);
             }
             _ => self.row.words.push(Word {
                 text,
                 look,
-                cells: vec![(0, column)],
+                cells: vec![(0, columns)],
             }),
         }
         self.open = true;

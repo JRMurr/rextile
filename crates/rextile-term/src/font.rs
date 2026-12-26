@@ -120,6 +120,24 @@ pub fn place(glyphs: impl Iterator<Item = (u16, Pixels)>, cell: Pixels) -> Vec<P
         .collect()
 }
 
+/// How a glyph of another font goes in its cells, which that font wasn't made for.
+#[derive(Debug, PartialEq)]
+pub struct Fit {
+    /// Of its size.
+    pub scale: f32,
+    /// How far right of the first cell's left edge.
+    pub right: Pixels,
+}
+
+/// No wider than its `room`, and in the middle.
+pub fn fit(width: Pixels, room: Pixels) -> Fit {
+    let scale = if width > room { room / width } else { 1. };
+    Fit {
+        scale,
+        right: (room - width * scale) / 2.,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hegel::generators::{booleans, integers, vecs};
@@ -153,6 +171,20 @@ mod tests {
     #[test]
     fn an_accent_stays_on_its_letter() {
         assert_eq!(placed(&[(0, 0.), (1, 9.), (1, 11.)]), [0., 8., 10.]);
+    }
+
+    /// Such as a circle between brackets.
+    #[hegel::test]
+    fn a_glyph_of_another_font_stays_in_the_middle_of_its_cells(tc: hegel::TestCase) {
+        const CLOSE: f32 = 0.01;
+        let width = tc.draw(integers::<u8>().min_value(1)).into();
+        let room = tc.draw(integers::<u8>().min_value(1)).into();
+        let Fit { scale, right } = fit(px(width), px(room));
+
+        let (left, drawn) = (right.as_f32(), width * scale);
+        assert!(left >= -CLOSE && left + drawn <= room + CLOSE);
+        assert!((left - (room - left - drawn)).abs() < CLOSE);
+        assert!(scale == 1. || width > room);
     }
 
     /// So that no two touch, next to another cell's neither.

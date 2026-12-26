@@ -15,7 +15,7 @@ use rextile_vt::{
 
 use crate::{
     block::{self, Piece},
-    font::{Metrics, place},
+    font::{Metrics, fit, place},
     picture::Gallery,
 };
 
@@ -208,6 +208,8 @@ impl<'a> Brush<'a> {
             }
         }
 
+        let own = text.resolve_font(&metrics.font(word));
+        let columns: Vec<_> = glyphs().map(|(_, g)| word.columns(g.index)).collect();
         let shaped = glyphs().map(|(_, glyph)| (word.column(glyph.index), glyph.position.x));
         let places = place(shaped, metrics.cell.width);
         for ((font, glyph), x) in glyphs().zip(places) {
@@ -215,13 +217,29 @@ impl<'a> Brush<'a> {
             if c.and_then(block::shape).is_some() {
                 continue;
             }
-            let at = start + point(x, glyph.position.y);
+            let mut at = start + point(x, glyph.position.y);
             if glyph.is_emoji {
                 self.window.paint_emoji(at, font, glyph.id, metrics.size)?;
-            } else {
-                self.window
-                    .paint_glyph(at, font, glyph.id, metrics.size, color)?;
+                continue;
             }
+
+            let mut size = metrics.size;
+            let cell = word.columns(glyph.index);
+            // An accent and its letter stay as they were shaped.
+            let alone = columns.iter().filter(|other| **other == cell).count() == 1;
+            let c = c.filter(|_| alone && font != own);
+            let sizes = c.and_then(|c| {
+                let width = text.advance(font, size, c).ok()?.width;
+                Some((width, text.typographic_bounds(font, size, c).ok()?))
+            });
+            if let Some((width, drawn)) = sizes {
+                let fit = fit(width, metrics.cell.width * cell.len() as f32);
+                // Its middle stays as high as it was.
+                let middle = drawn.origin.y + drawn.size.height / 2.;
+                at += point(fit.right, -middle * (1. - fit.scale));
+                size *= fit.scale;
+            }
+            self.window.paint_glyph(at, font, glyph.id, size, color)?;
         }
         Ok(())
     }

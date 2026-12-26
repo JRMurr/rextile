@@ -193,10 +193,10 @@ fn a_bell_is_told() {
 #[test]
 fn wide_characters_take_two_columns() {
     let row = row("\x1b[41m漢x\r\n");
-    assert_eq!(row.words[0].column(0), 0);
+    assert_eq!(row.words[0].columns(0), 0..2);
     assert_eq!(row.words.last().unwrap().text.chars().last(), Some('x'));
     let last = row.words.last().unwrap();
-    assert_eq!(last.column(last.text.len() - 1), 2);
+    assert_eq!(last.columns(last.text.len() - 1), 2..3);
     assert_eq!(row.fills[0].columns, 0..3);
 }
 
@@ -318,7 +318,7 @@ fn words_hold_each_cell_s_text_once(tc: hegel::TestCase) {
         let mut columns = Vec::new();
         for word in &row.words {
             assert!(!word.text.contains(' '), "{word:?}");
-            columns.extend(word.cells.iter().map(|&(_, column)| column));
+            columns.extend(word.cells.iter().map(|(_, columns)| columns.start));
         }
         assert!(columns.is_sorted_by(|a, b| a < b), "{columns:?}");
         assert!(columns.iter().all(|&column| column < COLUMNS));
