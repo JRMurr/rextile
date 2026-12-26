@@ -312,6 +312,8 @@ pkgs.testers.runNixOSTest {
         time.sleep(SLOW)
         machine.screenshot("link")
         click()
+        # Another device's: at once, it can overtake the click.
+        time.sleep(SLOW)
         ctrl(down=False)
         machine.wait_until_succeeds(f"grep -qx {LINK} /tmp/opened", timeout=10 * PATIENCE)
 
