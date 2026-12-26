@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use gpui::{
-    BorderStyle, Bounds, ContentMask, Corners, Hsla, Pixels, Point, RenderImage, Rgba, TextRun,
-    UnderlineStyle, Window, fill, outline, point, px, size,
+    BorderStyle, Bounds, ContentMask, Corners, Hsla, Pixels, Point, RenderImage, Rgba, Size,
+    TextRun, UnderlineStyle, Window, fill, outline, point, px, size,
 };
 use rextile_vt::{
     grid::{Cursor, Frame, Row, Rule, Ruled, Shape, Strength, Underline, Word},
@@ -14,6 +14,7 @@ use rextile_vt::{
 };
 
 use crate::{
+    block::{self, Piece},
     font::{Metrics, place},
     picture::Gallery,
 };
@@ -162,6 +163,22 @@ impl<'a> Brush<'a> {
         }
     }
 
+    /// Fill pieces of the cell at `cell`. They meet on whole device pixels, as cells do.
+    fn block(&mut self, cell: Point<Pixels>, pieces: &[Piece], color: Hsla) {
+        let scale = self.window.scale_factor();
+        let part = |length: Pixels, parts: u8| {
+            let share = f32::from(parts) / f32::from(block::PARTS);
+            px((length.as_f32() * scale * share).round() / scale)
+        };
+        let Size { width, height } = self.metrics.cell;
+        for piece in pieces {
+            let from = point(part(width, piece.left), part(height, piece.top));
+            let to = point(part(width, piece.right), part(height, piece.bottom));
+            let bounds = Bounds::from_corners(cell + from, cell + to);
+            self.window.paint_quad(fill(bounds, color));
+        }
+    }
+
     pub fn word(&mut self, y: usize, word: &Word) -> Result<()> {
         let metrics = self.metrics;
         let mut color = hsla(word.look.color);
@@ -184,9 +201,20 @@ impl<'a> Brush<'a> {
             let runs = layout.runs.iter();
             runs.flat_map(|run| run.glyphs.iter().map(|glyph| (run.font_id, glyph)))
         };
+        for (index, c) in word.text.char_indices() {
+            if let Some((pieces, strength)) = block::shape(c) {
+                let cell = self.at(word.column(index), y);
+                self.block(cell, &pieces, color.opacity(strength));
+            }
+        }
+
         let shaped = glyphs().map(|(_, glyph)| (word.column(glyph.index), glyph.position.x));
         let places = place(shaped, metrics.cell.width);
         for ((font, glyph), x) in glyphs().zip(places) {
+            let c = word.text[glyph.index..].chars().next();
+            if c.and_then(block::shape).is_some() {
+                continue;
+            }
             let at = start + point(x, glyph.position.y);
             if glyph.is_emoji {
                 self.window.paint_emoji(at, font, glyph.id, metrics.size)?;

@@ -37,9 +37,9 @@ pkgs.testers.runNixOSTest {
     SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
     PAIR = {"split": {"direction": "horizontal", "ratio": 0.5, "before": SHELL, "after": SHELL}}
 
-    def new_tab(label):
-        """A session of two panes; its tab's workspace and blocks."""
-        rex_call("session.create", {"label": label, "initial_windows": [{"layout": PAIR}]})
+    def new_tab(label, layout=PAIR):
+        """A session with one tab; its workspace and blocks."""
+        rex_call("session.create", {"label": label, "initial_windows": [{"layout": layout}]})
         wait_for(lambda: listed(label), "the session")
         [tab] = listed(label)["windows"]
         return "special:" + tab["workspace"], [pane["block_id"] for pane in tab["blocks"]]
@@ -94,9 +94,10 @@ pkgs.testers.runNixOSTest {
 
     start_session()
     wait_for_daemon()
-    work, play = new_tab("work"), new_tab("play")
+    work, play = new_tab("work", SHELL), new_tab("play")
 
     with subtest("windows of one process open in the tabs of their panes"):
+        # One at first: a process that is slow to start doesn't answer the next.
         rextile("show work")
         expect([work])
         first = process()
@@ -110,7 +111,7 @@ pkgs.testers.runNixOSTest {
         rex(f"split -b {work[1][0]}")
         [tab] = listed("work")["windows"]
         work = (work[0], [pane["block_id"] for pane in tab["blocks"]])
-        assert len(work[1]) == 3, work
+        assert len(work[1]) == 2, work
         expect([work, play])
         assert focused() == before, focused()
 
@@ -201,6 +202,16 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: shown().count("underlined") == 5, "the lines")
         time.sleep(SLOW)
         machine.screenshot("underlines")
+
+    with subtest("blocks meet without seams"):
+        blocks = r"clear; for n in 1 2 3 4; do printf '██████████\n'; done"
+        machine.succeed(f"cat > /tmp/blocks <<'EOF'\n{blocks}\nEOF")
+        rex(f"send -b {block} --submit '. /tmp/blocks'")
+        wait_for(lambda: "██████████" in shown(), "the blocks")
+        time.sleep(SLOW)
+        x, y, _, _ = area()
+        colors = pixels(x + 5, y + 5, 60, 50)
+        assert len(colors) == 1, colors
 
     with subtest("a paste of several lines waits for Enter"):
         paste = "-M ctrl -M shift -k v -m shift -m ctrl"
