@@ -361,6 +361,9 @@ impl Daemon {
         let Some(sessions) = up.sessions.filter(|_| !self.hosts.is_local(host)) else {
             return;
         };
+        for read in &sessions.read {
+            self.welcome_left_alone(&read.session);
+        }
         self.sessions
             .retain(|id, s| s.host != host || sessions.unread.contains(id));
         // Its programs may have changed what they report, or restarted.
@@ -396,12 +399,32 @@ impl Daemon {
             return;
         }
 
+        self.welcome_left_alone(&session);
         self.sessions.insert(session.id.clone(), session);
         // Events keep the reports held current.
         for (block, reports) in read.reports {
             self.reports.entry(block).or_insert(reports);
         }
         self.forget_reports();
+    }
+
+    /// Have a minimized block focused that Rex brought back since as its tab, on screen, had
+    /// nothing else left to show: the focus went with what was there.
+    fn welcome_left_alone(&mut self, is: &Session) {
+        let Some(was) = self.sessions.get(&is.id) else {
+            return;
+        };
+        let alone = is.windows.iter().find_map(|tab| {
+            let before = was.windows.iter().find(|before| before.id == tab.id)?;
+            let stays = tab.drawn().any(|block| before.drawn().any(|b| b == block));
+            if stays || !self.shown.contains(&workspace(&is.id, &tab.id)) {
+                return None;
+            }
+            tab.drawn().find(|block| before.is_minimized(block))
+        });
+        if let Some(block) = alone.cloned() {
+            self.welcome_back(block);
+        }
     }
 
     /// Forget what blocks that are gone reported.

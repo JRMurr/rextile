@@ -97,6 +97,12 @@ impl Daemon {
         self.welcome().await;
     }
 
+    /// Have the window of a block that was minimized focused once it is in its tab. One without a
+    /// window gets a new one, which takes the focus by itself.
+    pub(super) fn welcome_back(&mut self, block: String) {
+        self.floated.returning = self.window_of(&block).is_some().then_some(block);
+    }
+
     /// Focus the window brought back from here, once it is in its tab.
     async fn welcome(&mut self) {
         let Some(block) = &self.floated.returning else {
