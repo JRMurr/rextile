@@ -873,12 +873,17 @@ fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
 
         for _ in 0..tc.draw(integers::<usize>().min_value(4).max_value(STEPS)) {
             let what = [
-                "spawn", "spawn", "show", "show", "hide", "move", "close", "focus",
+                "spawn", "spawn", "show", "show", "hide", "move", "close", "focus", "take out",
             ];
             let what = tc.draw(sampled_from(what.to_vec()));
             let tab = tc.draw(sampled_from(TABS.to_vec()));
             let open = fake.open();
-            if open.is_empty() && matches!(what, "move" | "close" | "focus") {
+            if open.is_empty() && matches!(what, "move" | "close" | "focus" | "take out") {
+                continue;
+            }
+            // Sway then focuses a pane in it. The fake doesn't, for the daemon not to count on it.
+            let again = fake.shown().as_deref() == Some(tab) && fake.focused_class().is_none();
+            if what == "show" && again {
                 continue;
             }
             let class = match what {
@@ -890,6 +895,20 @@ fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
                 _ => tc.draw(sampled_from(open)),
             };
             tc.note(&format!("{what} {class} {tab}"));
+            // The user takes it to a workspace of their own, and looks at it there.
+            if what == "take out" {
+                let pane = format!(r#"[app_id="^{class}$"]"#);
+                let there = format!("{pane} move container to workspace main; workspace main");
+                sway.run(&format!("{there}; {pane} focus")).await.unwrap();
+
+                fake.take_out(&class_block(&class).unwrap());
+                fake.focus(Some(&class));
+                if let Some(shown) = fake.shown() {
+                    fake.hide(&shown).await.unwrap();
+                }
+                settle(&sway, &fake).await;
+                continue;
+            }
             for wm in [&sway as &dyn Wm, &fake] {
                 let windows = wm.windows().await.unwrap();
                 let window = windows.into_iter().find(|w| w.class == class);

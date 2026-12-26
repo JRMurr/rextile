@@ -20,8 +20,18 @@ pub struct Model {
     pub session: String,
     pub windows: Vec<Window>,
     revision: u64,
-    /// Numbers the layers made here.
-    layers: usize,
+    /// Numbers what is made here.
+    made: usize,
+    /// The blocks closed that can come back, the newest last.
+    closed: Vec<Closed>,
+}
+
+#[derive(Clone, Debug)]
+struct Closed {
+    block: String,
+    window: String,
+    before: Vec<Window>,
+    after: Vec<Window>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +62,22 @@ pub struct Split {
     pub ratio: f64,
     pub before: Node,
     pub after: Node,
+}
+
+impl Window {
+    /// Its blocks, minimized ones too.
+    pub fn blocks(&self) -> Vec<&str> {
+        let layers = self.layers.iter().map(|layer| &layer.tree);
+        self.tiled
+            .iter()
+            .chain(layers)
+            .flat_map(Node::blocks)
+            .collect()
+    }
+
+    fn holds(&self, block: &str) -> bool {
+        self.blocks().contains(&block)
+    }
 }
 
 impl Node {
@@ -149,7 +175,8 @@ impl Model {
     pub fn of(view: &Value) -> Self {
         let text = |value: &Value| value.as_str().expect("a string").to_string();
         let layers = |window: &Value| window["layers"].as_array().expect("layers").clone();
-        let windows = view["windows"].as_array().expect("windows").iter();
+        // Rex gives null for none.
+        let windows = view["windows"].as_array().into_iter().flatten();
         let windows = windows.map(|window| {
             let layers = layers(window);
             let (tiled, floating): (Vec<_>, Vec<_>) =
@@ -172,16 +199,27 @@ impl Model {
             session: text(&view["session_id"]),
             windows: windows.collect(),
             revision: view["revision"].as_u64().unwrap_or(1),
-            layers: 0,
+            made: 0,
+            closed: Vec::new(),
         }
+    }
+
+    /// Whether the block closed last comes back to where it was.
+    pub fn undoes_exactly(&self) -> bool {
+        let last = self.closed.last();
+        last.is_none_or(|closed| closed.after == self.windows)
     }
 
     /// Answer a request about the session, as Rex would.
     pub fn call(&mut self, method: &str, args: &Value) -> Result<Value, Refusal> {
+        if method == "client.undo_close" {
+            return self.undo_close();
+        }
         if args["session_id"] != self.session.as_str() {
             return Err(SESSION_NOT_FOUND);
         }
         let block = |key: &str| args[key].as_str().unwrap_or("").to_string();
+        let mut done = json!({});
         match method {
             "session.view" => return Ok(self.view()),
             "session.move_block" => self.move_block(
@@ -215,10 +253,37 @@ impl Model {
                     self.raise(args)?;
                 }
             }
+            "session.new_split" => {
+                let made = self.name("block");
+                self.put_beside(
+                    &made,
+                    &block("anchor_id"),
+                    args["direction"].as_str().unwrap_or(HORIZONTAL),
+                    args["side"].as_str() == Some(BEFORE),
+                    0.5,
+                )?;
+                done["block_ids"] = json!([made]);
+            }
+            "session.new_window" => {
+                let (id, made) = (self.name("window"), self.name("block"));
+                done = json!({"window_id": id, "block_ids": [made]});
+                self.windows.push(Window {
+                    id,
+                    tiled: Some(Node::Block(made)),
+                    layers: Vec::new(),
+                });
+            }
+            "session.close_window" => {
+                let at = self.window(&block("window_id"))?;
+                self.windows.remove(at);
+            }
+            "session.move_window" => self.move_window(args)?,
+            "block.close" => self.close(&block("block_id"))?,
             _ => return Err("method_not_found"),
         }
         self.revision += 1;
-        Ok(json!({"revision": self.revision}))
+        done["revision"] = json!(self.revision);
+        Ok(done)
     }
 
     /// What Rex tells its clients after a change.
@@ -256,6 +321,70 @@ impl Model {
             "active_window_id": self.windows.first().map(|w| &w.id),
             "windows": windows.collect::<Vec<_>>(),
         })
+    }
+
+    /// The ID of something made here, unlike any other.
+    fn name(&mut self, kind: &str) -> String {
+        self.made += 1;
+        format!("{kind}:00000000-0000-0000-0000-1{:011}", self.made)
+    }
+
+    fn window(&self, id: &str) -> Result<usize, Refusal> {
+        let at = self.windows.iter().position(|window| window.id == id);
+        at.ok_or(NOT_FOUND)
+    }
+
+    fn move_window(&mut self, args: &Value) -> Result<(), Refusal> {
+        let before = args["before_window_id"].as_str();
+        if before.is_some() && args["before_window_id"] == args["window_id"] {
+            return Err(BAD_REQUEST);
+        }
+        let at = self.window(args["window_id"].as_str().unwrap_or(""))?;
+        if let Some(before) = before {
+            self.window(before)?;
+        }
+        let window = self.windows.remove(at);
+        let to = before.map_or(Ok(self.windows.len()), |before| self.window(before))?;
+        self.windows.insert(to, window);
+        Ok(())
+    }
+
+    fn close(&mut self, block: &str) -> Result<(), Refusal> {
+        self.holds(block)?;
+        let before = self.windows.clone();
+        let mut holders = before.iter().filter(|window| window.holds(block));
+        let window = holders.next().ok_or(NOT_FOUND)?.id.clone();
+
+        self.take(block);
+        self.show_some();
+        self.closed.push(Closed {
+            block: block.into(),
+            window,
+            before,
+            after: self.windows.clone(),
+        });
+        Ok(())
+    }
+
+    /// Bring back the block closed last. If its session changed since, it comes back to a tab of
+    /// its own here, where Rex finds it a place near its old one.
+    fn undo_close(&mut self) -> Result<Value, Refusal> {
+        let closed = self.closed.pop().ok_or(NOT_FOUND)?;
+        let mut window = closed.window;
+        if self.windows == closed.after {
+            self.windows = closed.before;
+        } else {
+            window = self.name("window");
+            self.windows.push(Window {
+                id: window.clone(),
+                tiled: Some(Node::Block(closed.block.clone())),
+                layers: Vec::new(),
+            });
+        }
+        self.revision += 1;
+        Ok(json!({
+            "session_id": self.session, "window_id": window, "block_id": closed.block,
+        }))
     }
 
     fn layer(&mut self, args: &Value) -> Result<&mut Layer, Refusal> {
@@ -338,6 +467,21 @@ impl Model {
         self.holds(anchor)?;
 
         self.take(block);
+        self.put_beside(block, anchor, direction, before, ratio)?;
+        self.show_some();
+        Ok(())
+    }
+
+    /// Put a block that is in no tab beside another.
+    fn put_beside(
+        &mut self,
+        block: &str,
+        anchor: &str,
+        direction: &str,
+        before: bool,
+        ratio: f64,
+    ) -> Result<(), Refusal> {
+        self.holds(anchor)?;
         self.put(|own| {
             if own != anchor {
                 return Node::Block(own);
@@ -351,7 +495,6 @@ impl Model {
                 after,
             }))
         });
-        self.show_some();
         Ok(())
     }
 
@@ -406,11 +549,11 @@ impl Model {
         let tiled = |window: &Window| window.tiled.as_ref().is_some_and(|tree| tree.holds(block));
         let window = self.windows.iter().position(tiled).ok_or(BAD_REQUEST)?;
 
-        self.layers += 1;
+        self.made += 1;
         let window = &mut self.windows[window];
         window.tiled = window.tiled.take().and_then(|tree| tree.without(block));
         window.layers.push(Layer {
-            id: format!("layer:made-{}", self.layers),
+            id: format!("layer:made-{}", self.made),
             bounds,
             tree: Node::Block(block.into()),
             minimized: false,

@@ -1,23 +1,30 @@
 //! The daemon against a Rex that changes its session when asked, and that Rex against the real
 //! one.
 
+use std::collections::BTreeSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hegel::generators as gs;
 use rex_client::control::{Control, Role, refused};
 use rex_fake::model::{Layer, Model, Node, Window};
 use serde_json::{Value, json};
 
-use super::rig::{Rig, SESSION, one_session};
-use crate::model::{Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, workspace};
-use crate::testing::{Answer, FakeWm, PATIENCE, moment, scratch};
-use crate::wm::Event;
-use rextile_pane::ipc::{Rename, Request, send};
+use super::TICK;
+use super::endings::MOST_ENDS;
+use super::rig::{Clock, Rig, SESSION, SPAWN_TIMEOUT, one_session};
+use crate::model::{
+    Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, class_block, workspace,
+};
+use crate::testing::{Answer, FakeWm, PATIENCE, Speed, eventually, moment, scratch};
+use crate::wm::{Event, Wm};
+use rextile_pane::ipc::{MoveTab, Rename, Request, Side, send};
 
 const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
 const RIGHT: &str = "window:00000000-0000-0000-0000-00000000000b";
+/// No tab has it.
+const GONE: &str = "window:00000000-0000-0000-0000-000000000099";
 /// Closer than this, places are the same.
 const NOISE: f64 = 1e-9;
 
@@ -53,20 +60,47 @@ fn with_floats() -> Model {
 
 /// What the daemon and the test share of the fake Rex.
 #[derive(Clone)]
-struct Rex(Arc<Mutex<(Model, usize)>>);
+struct Rex(Arc<Mutex<Held>>);
+
+struct Held {
+    model: Model,
+    /// How many changes were asked for, taken or not.
+    asked: usize,
+    line: Line,
+}
+
+/// The connection to Rex.
+#[derive(PartialEq)]
+enum Line {
+    Up,
+    /// It drops at the next request.
+    Dropping,
+}
 
 impl Rex {
     fn model(&self) -> Model {
-        self.0.lock().unwrap().0.clone()
+        self.0.lock().unwrap().model.clone()
     }
 
-    /// How many changes were asked for, taken or not.
     fn asked(&self) -> usize {
-        self.0.lock().unwrap().1
+        self.0.lock().unwrap().asked
+    }
+
+    /// Lose the connection to the daemon, and have another client make a change meanwhile.
+    async fn drop_line(&self, method: &str, mut args: Value) {
+        self.0.lock().unwrap().line = Line::Dropping;
+        // Any request: its answer never comes.
+        let _ = send(&Request::NewTab(SESSION.into())).await;
+        args["session_id"] = json!(SESSION);
+        let _ = self.0.lock().unwrap().model.call(method, &args);
     }
 
     fn answer(&self, method: &str, payload: &Value) -> Answer {
-        let (model, asked) = &mut *self.0.lock().unwrap();
+        let Held { model, asked, line } = &mut *self.0.lock().unwrap();
+        if *line == Line::Dropping {
+            *line = Line::Up;
+            return Answer::HangUp;
+        }
         // How the test has another client make a change.
         if method == "session.set_label" {
             let request: Value = serde_json::from_str(payload["label"].as_str().unwrap()).unwrap();
@@ -76,7 +110,8 @@ impl Rex {
         if method == "session.view" {
             return Answer::Ok(model.view());
         }
-        if !method.starts_with("session.") || method == "session.attach_all" {
+        let changes = method.starts_with("session.") && !method.starts_with("session.attach");
+        if !changes && !matches!(method, "block.close" | "client.undo_close") {
             return one_session(method, payload);
         }
 
@@ -94,9 +129,15 @@ async fn start(name: &str) -> (Rig, Rex) {
 }
 
 async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
-    let rex = Rex(Arc::new(Mutex::new((model, 0))));
+    let rex = Rex(Arc::new(Mutex::new(Held {
+        model,
+        asked: 0,
+        line: Line::Up,
+    })));
     let asked = rex.clone();
-    let rig = Rig::start(name, move |method, payload| asked.answer(method, payload)).await;
+    let clock = Clock::stop();
+    let mut rig = Rig::start(name, move |method, payload| asked.answer(method, payload)).await;
+    rig.clock = Some(clock);
     show_all(&rig, &rex).await;
     (rig, rex)
 }
@@ -141,6 +182,22 @@ fn near(area: Area, rect: [f64; 4]) -> bool {
 
 /// How the windows differ from what Rex has.
 fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
+    let blocks: BTreeSet<String> = model
+        .windows
+        .iter()
+        .flat_map(Window::blocks)
+        .map(block_class)
+        .collect();
+    let mut open = BTreeSet::new();
+    for class in wm.open() {
+        if !blocks.contains(&class) {
+            return Some(format!("{class} is open, and its block gone"));
+        }
+        if !open.insert(class.clone()) {
+            return Some(format!("{class} is open twice"));
+        }
+    }
+
     let view = model.view();
     for (window, seen) in model
         .windows
@@ -148,6 +205,15 @@ fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
         .zip(view["windows"].as_array().unwrap())
     {
         let tab = workspace(SESSION, &window.id);
+        // Its windows open once it is shown. One the user dragged may be sent there before.
+        if !wm.has_shown(&tab) {
+            let own: BTreeSet<String> = window.blocks().into_iter().map(block_class).collect();
+            let open = wm.classes(&tab);
+            if !open.is_subset(&own) {
+                return Some(format!("{tab} has {open:?}, not of {own:?}"));
+            }
+            continue;
+        }
         if let Some(tiled) = &window.tiled {
             let wanted = tree(tiled);
             let laid_out = wm.laid_out(&tab);
@@ -195,18 +261,38 @@ fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
     None
 }
 
+/// How long the daemon has to act in each second of its clock.
+const TICK_MOMENTS: usize = 2;
+/// How long the daemon may take, by its clock: windows may not open, and Rex may be away.
+const LONGEST: Duration = Duration::from_secs(30);
+
 /// Wait until the windows are as Rex has them.
 async fn settled(rig: &Rig, rex: &Rex) {
-    let deadline = Instant::now() + PATIENCE;
+    let clock = rig.clock.as_ref().expect("a stopped clock");
+    let deadline = tokio::time::Instant::now() + LONGEST;
     loop {
         assert!(!rig.daemon.is_finished(), "the daemon stopped");
+        // However long it takes them.
+        while rig.wm.coming() > 0 {
+            rig.wm.arrive(0);
+        }
+        while rig.wm.going() > 0 {
+            rig.wm.depart(0);
+        }
         let listed = send(&Request::Ls).await;
+        if rig.wm.coming() + rig.wm.going() > 0 {
+            continue;
+        }
         let Some(differs) = differs(&rig.wm, &rex.model()) else {
             listed.unwrap();
             return;
         };
-        assert!(Instant::now() < deadline, "{differs}");
-        moment().await;
+        assert!(tokio::time::Instant::now() < deadline, "{differs}");
+        for _ in 0..TICK_MOMENTS {
+            moment().await;
+        }
+        // It may take the daemon to give up on something.
+        clock.pass(TICK).await;
     }
 }
 
@@ -219,14 +305,28 @@ async fn heard(rex: &Rex, before: usize) {
 }
 
 /// Another client of Rex makes a change.
-async fn elsewhere(method: &str, mut args: Value) {
+async fn elsewhere(method: &str, args: Value) {
+    ask(method, args).await.unwrap();
+}
+
+async fn ask(method: &str, mut args: Value) -> anyhow::Result<Value> {
     args["session_id"] = json!(SESSION);
     let request = json!({"method": method, "args": args});
     let rename = Rename {
         target: SESSION.into(),
         label: request.to_string(),
     };
-    send(&Request::Rename(rename)).await.unwrap();
+    send(&Request::Rename(rename)).await
+}
+
+/// Wait until the daemon has its connection to Rex again.
+async fn back_up(rig: &Rig) {
+    let clock = rig.clock.as_ref().expect("a stopped clock");
+    let deadline = tokio::time::Instant::now() + LONGEST;
+    while ask("nothing", json!({})).await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "Rex stays away");
+        clock.pass(TICK).await;
+    }
 }
 
 /// The daemon leaves a window alone while the user holds it, whatever happens meanwhile.
@@ -329,6 +429,72 @@ async fn a_float_dropped_outside_its_tab_goes_back_to_its_place() {
     settled(&rig, &rex).await;
 }
 
+/// On its way through another workspace it may have been moved.
+#[tokio::test]
+async fn a_float_brought_back_is_placed_as_in_rex() {
+    let (rig, rex) = start_with("back-float", with_floats()).await;
+
+    rig.wm.take_out(&block(5));
+    rig.wm.focus(Some(&block_class(&block(5))));
+    send(&Request::Back).await.unwrap();
+
+    settled(&rig, &rex).await;
+}
+
+/// Such as when the connection drops as the daemon tells it.
+#[tokio::test]
+async fn a_float_goes_back_if_rex_isnt_told_of_the_drag() {
+    let (rig, rex) = start_with("untold-float", with_floats()).await;
+
+    rex.0.lock().unwrap().line = Line::Dropping;
+    rig.wm.drag(&block(5), [0.5, 0.5, 0.25, 0.25].into());
+
+    back_up(&rig).await;
+    settled(&rig, &rex).await;
+}
+
+/// Rex brings it back once the tab has nothing else to show, as when the last shell exits.
+#[tokio::test]
+async fn a_minimized_pane_left_alone_gets_the_focus() {
+    let (rig, rex) = start_with("left-alone", with_floats()).await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(6))));
+    send(&Request::Minimize).await.unwrap();
+
+    for n in [7, 1, 2, 5] {
+        elsewhere("block.close", json!({"block_id": block(n)})).await;
+    }
+    settled(&rig, &rex).await;
+
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(6))));
+}
+
+/// As on a busy machine: the daemon asked for another by then.
+#[tokio::test]
+async fn a_pane_whose_window_opens_late_has_one() {
+    let (rig, rex) = start("late-window").await;
+    let class = block_class(&block(1));
+    rig.wm.set_speed(Speed::Held);
+    rig.wm.quit(&class).await;
+    rig.wm.depart(0);
+    eventually("another window", || rig.wm.coming() == 1).await;
+
+    let clock = rig.clock.as_ref().unwrap();
+    clock.pass(SPAWN_TIMEOUT + 2 * TICK).await;
+    assert_eq!(rig.wm.coming(), 2);
+
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.open().iter().filter(|c| **c == class).count(), 1);
+}
+
+/// What a new pane runs. The sandbox has no login shell.
+fn shell() -> Value {
+    json!({"block": {
+        "flavor": "com.superlogical.terminal.shell",
+        "options": {"shell": "none", "command": ["sleep", "1000"]},
+    }})
+}
+
 /// A random request about the model's blocks and layers, some of them gone, some malformed.
 fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
     let mut blocks = vec![block(99)];
@@ -343,12 +509,17 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
         }
         layers.extend(window.layers.iter().map(|l| l.id.clone()));
     }
-    // The last is likelier to be there.
-    let block = || {
-        let at = tc.draw(gs::integers::<usize>().max_value(3 * blocks.len()));
-        blocks[(at % blocks.len()).max(usize::from(at >= blocks.len()))].clone()
+    // Most are there.
+    let block = || match blocks.len() - 1 {
+        there if there > 0 && tc.draw(gs::integers::<u8>().max_value(3)) > 0 => {
+            blocks[tc.draw(gs::integers::<usize>().min_value(1).max_value(there))].clone()
+        }
+        _ => blocks[0].clone(),
     };
     let layer = || tc.draw(gs::sampled_from(layers.clone()));
+    let mut tabs = vec![GONE.to_string()];
+    tabs.extend(model.windows.iter().map(|w| w.id.clone()));
+    let tab = || tc.draw(gs::sampled_from(tabs.clone()));
     let direction = || tc.draw(gs::sampled_from(vec!["horizontal", "vertical"]));
     let ratio = || f64::from(tc.draw(gs::integers::<u8>().max_value(10))) / 10.0;
     // Eighths add up exactly; some reach out of the tab.
@@ -365,6 +536,12 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
         "session.resize_layer",
         "session.raise_layer",
         "session.set_layer_state",
+        "session.new_split",
+        "session.new_window",
+        "session.close_window",
+        "session.move_window",
+        "block.close",
+        "client.undo_close",
     ];
     let method = tc.draw(gs::sampled_from(methods));
     let args = match method {
@@ -380,6 +557,18 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
         "session.float_block" => json!({"block_id": block(), "bounds": bounds()}),
         "session.resize_layer" => json!({"layer_id": layer(), "bounds": bounds()}),
         "session.raise_layer" => json!({"layer_id": layer()}),
+        "session.new_split" => json!({
+            "anchor_id": block(), "direction": direction(), "layout": shell(),
+            "side": tc.draw(gs::sampled_from(vec!["before", "after"])),
+        }),
+        "session.new_window" => json!({"layout": shell()}),
+        "session.close_window" => json!({"window_id": tab()}),
+        "session.move_window" => {
+            let before = tc.draw(gs::booleans()).then(tab);
+            json!({"window_id": tab(), "before_window_id": before})
+        }
+        "block.close" => json!({"block_id": block(), "undoable_for_secs": 60}),
+        "client.undo_close" => json!({}),
         _ => json!({
             "layer_id": layer(), "focus": tc.draw(gs::booleans()),
             "state": tc.draw(gs::sampled_from(vec!["minimized", "normal"])),
@@ -387,6 +576,29 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
     };
     (method, args)
 }
+
+/// Often enough each.
+const STEPS: [&str; 19] = [
+    "elsewhere",
+    "elsewhere",
+    "float",
+    "minimize",
+    "restore",
+    "drag",
+    "carry",
+    "carry",
+    "stray",
+    "restart",
+    "quit",
+    "quit",
+    "wait",
+    "away",
+    "command",
+    "command",
+    "command",
+    "command",
+    "command",
+];
 
 /// Something that happens to the windows or the session.
 async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
@@ -407,25 +619,31 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
         )
     };
     let (tiled, floating): (Vec<_>, Vec<_>) = model.windows.iter().map(shown).unzip();
-    let (tiled, floating) = (tiled.concat(), floating.concat());
+    // Those whose window is there for the user to act on.
+    let there = |blocks: Vec<Vec<String>>| -> Vec<String> {
+        let blocks = blocks.concat().into_iter();
+        blocks.filter(|b| rig.wm.home(b).is_some()).collect()
+    };
+    let (tiled, floating) = (there(tiled), there(floating));
     let any: Vec<String> = tiled.iter().chain(&floating).cloned().collect();
+    // Only on one on screen can the user drop something.
+    let tabs = model.windows.iter().map(|w| workspace(SESSION, &w.id));
+    let tabs: Vec<String> = tabs.filter(|tab| rig.wm.has_shown(tab)).collect();
     let pick = |from: &[String]| tc.draw(gs::sampled_from(from.to_vec()));
 
-    let what = tc.draw(gs::sampled_from(vec![
-        "elsewhere",
-        "elsewhere",
-        "float",
-        "minimize",
-        "restore",
-        "drag",
-        "carry",
-        "carry",
-        "stray",
-        "restart",
-    ]));
+    // While windows are slow to open, what becomes of them matters most.
+    let slow = rig.wm.coming() > 0 && tc.draw(gs::booleans());
+    let what = tc.draw(gs::sampled_from(match slow {
+        true => vec!["arrive", "lose", "late"],
+        false => STEPS.to_vec(),
+    }));
     match what {
         "float" | "minimize" | "restore" => {
-            let focus = (!any.is_empty()).then(|| block_class(&pick(&any)));
+            let focus = (!any.is_empty()).then(|| pick(&any));
+            if let Some(tab) = focus.as_ref().and_then(|block| rig.wm.home(block)) {
+                rig.wm.show(&tab).await.unwrap();
+            }
+            let focus = focus.map(|block| block_class(&block));
             rig.wm.focus(focus.as_deref());
             let request = match what {
                 "float" => Request::Float,
@@ -445,7 +663,7 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
         }
         "stray" if !floating.is_empty() => {
             let block = pick(&floating);
-            let over = workspace(SESSION, tc.draw(gs::sampled_from(vec![LEFT, RIGHT])));
+            let over = pick(&tabs);
             tc.note(&format!("drag {block} over {over}"));
             take(rig, &block, Some(&over)).await;
             rig.wm.drag(&block, [0.5, 0.5, 0.25, 0.25].into());
@@ -455,8 +673,9 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             // Rex refuses the last, as one of another session.
             let others = [&tiled[..], &[self::block(99)]].concat();
             let other = pick(&others);
-            let [left, right] = [LEFT, RIGHT].map(|tab| Some(workspace(SESSION, tab)));
-            let over = tc.draw(gs::sampled_from(vec![left, right, None]));
+            let over = tabs.iter().cloned().map(Some);
+            let over: Vec<Option<String>> = over.chain([None]).collect();
+            let over = tc.draw(gs::sampled_from(over));
             tc.note(&format!("carry {block} over {over:?}, to {other}"));
             take(rig, &block, over.as_deref()).await;
             let before = rex.asked();
@@ -474,15 +693,174 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             tc.note("restart");
             // What it hasn't heard by then is lost.
             settled(rig, rex).await;
+            rig.wm.unsee();
             rig.restart().await;
             show_all(rig, rex).await;
         }
+        // Too often, and the daemon gives up on it.
+        "quit" if !any.is_empty() && rig.quits < MOST_ENDS - 1 => {
+            let block = pick(&any);
+            tc.note(&format!("the user closes the window of {block}"));
+            rig.quits += 1;
+            rig.wm.quit(&block_class(&block)).await;
+        }
+        "lose" => {
+            tc.note("a window never opens");
+            rig.wm.lose(0);
+        }
+        "arrive" => {
+            tc.note("a window opens");
+            rig.wm
+                .arrive(tc.draw(gs::integers::<usize>().max_value(rig.wm.coming() - 1)));
+        }
+        // The daemon asks for another.
+        "late" => {
+            tc.note("a window doesn't open in time");
+            let time = SPAWN_TIMEOUT + 2 * TICK;
+            rig.clock
+                .as_ref()
+                .expect("a stopped clock")
+                .pass(time)
+                .await;
+        }
+        "wait" => {
+            let longest = SPAWN_TIMEOUT.as_secs() + 2;
+            let time = Duration::from_secs(tc.draw(gs::integers().min_value(1).max_value(longest)));
+            tc.note(&format!("{time:?} pass"));
+            rig.clock
+                .as_ref()
+                .expect("a stopped clock")
+                .pass(time)
+                .await;
+        }
+        "away" => {
+            let (method, args) = draw_request(tc, &model);
+            tc.note(&format!("Rex is away, and meanwhile {method} {args}"));
+            rex.drop_line(method, args).await;
+            back_up(rig).await;
+            settled(rig, rex).await;
+        }
+        "command" => command(tc, rig, rex, pace).await,
         _ => {
             let (method, args) = draw_request(tc, &model);
             tc.note(&format!("elsewhere {method} {args}"));
             elsewhere(method, args).await;
         }
     }
+}
+
+/// The user runs a command, on the pane that has the focus where it takes one.
+async fn command(tc: &hegel::TestCase, rig: &Rig, rex: &Rex, pace: Pace) {
+    let model = rex.model();
+    let tabs: Vec<String> = model.windows.iter().map(|w| w.id.clone()).collect();
+    let shown: Vec<String> = tabs
+        .iter()
+        .filter(|tab| rig.wm.shown() == Some(workspace(SESSION, tab)))
+        .cloned()
+        .collect();
+    let what = tc.draw(gs::sampled_from(vec![
+        "show", "toggle", "hide", "split", "close", "undo", "back", "new", "end", "reorder",
+    ]));
+    let tab = match (what, &shown[..]) {
+        // On a pane on screen.
+        ("split" | "close" | "back", []) => return,
+        // A pane that opens meanwhile would take the focus, and be the one brought back.
+        ("back", _) if pace == Pace::Overlapping => return,
+        ("split" | "close" | "back", [shown, ..]) => shown.clone(),
+        ("undo" | "new", _) => String::new(),
+        _ if tabs.is_empty() => return,
+        _ => tc.draw(gs::sampled_from(tabs.clone())),
+    };
+    let focused = rig.wm.focused_class();
+    let of_focused = matches!(what, "split" | "close" | "back");
+    let on = focused.as_deref().and_then(class_block);
+    let on = on.and_then(|block| rig.wm.home(&block));
+    if of_focused && on != Some(workspace(SESSION, &tab)) {
+        return;
+    }
+    tc.note(&format!("{what} {tab}, with {focused:?} focused"));
+
+    let block = focused.as_deref().and_then(class_block);
+    let request = match what {
+        "show" => Request::Show(tab.clone()),
+        "toggle" => Request::Toggle(Some(tab.clone())),
+        "hide" => Request::Hide(tab.clone()),
+        "split" => Request::Split(tc.draw(gs::sampled_from(vec![Side::Left, Side::Down]))),
+        "close" => Request::Close,
+        "undo" => Request::UndoClose,
+        "back" => {
+            rig.wm.take_out(&block.clone().expect("a pane"));
+            Request::Back
+        }
+        "new" => Request::NewTab(SESSION.into()),
+        "end" => Request::CloseTab(tab.clone()),
+        _ => Request::MoveTab(MoveTab {
+            tab: tab.clone(),
+            before: Some(tc.draw(gs::sampled_from(tabs.clone()))),
+            to: None,
+        }),
+    };
+    // The tab the pane belongs in may be out of sight by then.
+    let away = matches!(what, "undo" | "back") && tc.draw(gs::booleans());
+    if let Some(tab) = rig.wm.shown().filter(|_| away) {
+        tc.note(&format!("{tab} is hidden first"));
+        rig.wm.hide(&tab).await.unwrap();
+    }
+    let was = rig.wm.shown();
+    let done = send(&request).await;
+    if pace == Pace::Overlapping {
+        return;
+    }
+    settled(rig, rex).await;
+
+    let place = workspace(SESSION, &tab);
+    let on_screen = rig.wm.shown();
+    match what {
+        "show" => assert_eq!(on_screen, Some(place)),
+        "hide" => assert_ne!(on_screen, Some(place)),
+        "toggle" => {
+            send(&request).await.unwrap();
+            settled(rig, rex).await;
+            // The tab it replaced doesn't come back.
+            let back = was.filter(|was| *was == place);
+            assert_eq!(rig.wm.shown(), back);
+        }
+        "split" => {
+            done.unwrap();
+            let before: BTreeSet<&str> = model.windows.iter().flat_map(Window::blocks).collect();
+            let now = rex.model();
+            let mut blocks = now.windows.iter().flat_map(Window::blocks);
+            let new = blocks.find(|b| !before.contains(b)).expect("a new pane");
+            assert_eq!(rig.wm.focused_class(), Some(block_class(new)));
+        }
+        "back" => {
+            done.unwrap();
+            assert_eq!(on_screen, Some(place));
+            assert_eq!(rig.wm.focused_class(), focused);
+        }
+        "undo" | "new" => {
+            let Ok(done) = done else { return };
+            assert_eq!(done["workspace"].as_str(), on_screen.as_deref());
+        }
+        _ => {}
+    }
+    looked_at(&rig.wm, &rex.model());
+}
+
+/// A pane on screen has the focus, if there is one.
+fn looked_at(wm: &FakeWm, model: &Model) {
+    let Some(shown) = wm.shown() else { return };
+    let mut windows = model.windows.iter();
+    let holds = windows.any(|w| workspace(SESSION, &w.id) == shown);
+    let there = wm.classes(&shown);
+    if !holds || there.is_empty() {
+        return;
+    }
+    let focused = wm.focused_class();
+    assert!(
+        focused.as_ref().is_some_and(|class| there.contains(class)),
+        "{focused:?} has the focus, and {shown} is on screen"
+    );
 }
 
 /// Whether each step waits for the one before it to be over.
@@ -503,6 +881,8 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
     follow(&tc);
 }
 
+const MOST_STEPS: usize = 20;
+
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 fn follow(tc: &hegel::TestCase) {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -516,7 +896,9 @@ fn follow(tc: &hegel::TestCase) {
         };
         let pace = tc.draw(gs::sampled_from(vec![Pace::Settling, Pace::Overlapping]));
         let (mut rig, rex) = start_with("anything", first).await;
-        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(10)) {
+        rig.wm
+            .set_speed(tc.draw(gs::sampled_from(vec![Speed::Prompt, Speed::Held])));
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(MOST_STEPS)) {
             step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {
                 settled(&rig, &rex).await;
@@ -527,13 +909,24 @@ fn follow(tc: &hegel::TestCase) {
     });
 }
 
-/// What a change can alter, without the IDs that Rex makes up.
-fn outline(model: &Model) -> Vec<Window> {
+/// The IDs of tabs and blocks.
+fn ids(model: &Model) -> BTreeSet<String> {
+    let blocks = model.windows.iter().flat_map(Window::blocks);
+    let tabs = model.windows.iter().map(|w| w.id.as_str());
+    blocks.chain(tabs).map(str::to_string).collect()
+}
+
+/// What a change can alter, without the IDs that Rex makes up: those not in `known`, too.
+fn outline(model: &Model, known: &BTreeSet<String>) -> String {
     let mut windows = model.windows.clone();
     for layer in windows.iter_mut().flat_map(|w| &mut w.layers) {
         layer.id.clear();
     }
-    windows
+    let mut outline = format!("{windows:#?}");
+    for made in ids(model).difference(known) {
+        outline = outline.replace(made, "new");
+    }
+    outline
 }
 
 /// Bring back the minimized layers of `fake` that a focused block went to.
@@ -615,12 +1008,7 @@ async fn compare(tc: &hegel::TestCase, endpoint: &str) {
         let _: Value = control.call("session.destroy", session).await.unwrap();
     }
 
-    let shell = json!({"block": {
-        "flavor": "com.superlogical.terminal.shell",
-        // The sandbox has no login shell.
-        "options": {"shell": "none", "command": ["sleep", "1000"]},
-    }});
-    let pair = json!({"split": {"direction": "horizontal", "before": shell, "after": shell}});
+    let pair = json!({"split": {"direction": "horizontal", "before": shell(), "after": shell()}});
     let made: Value = control
         .call(
             "session.create",
@@ -630,6 +1018,8 @@ async fn compare(tc: &hegel::TestCase, endpoint: &str) {
         .unwrap();
     attach().await;
     let session = json!({"session_id": made["session_id"]});
+    // Rex keeps what is closed only for a client in the session.
+    let _: Value = control.call("session.attach", &session).await.unwrap();
     let view = async || {
         Model::of(
             &control
@@ -640,11 +1030,17 @@ async fn compare(tc: &hegel::TestCase, endpoint: &str) {
     };
 
     let mut real = view().await;
+    let mut fake = real.clone();
     for _ in 0..10 {
-        // Its layers' IDs are Rex's own.
-        let mut fake = real.clone();
+        // Its made up IDs are Rex's own.
+        fake.windows = real.windows.clone();
+        let known = ids(&real);
         let (method, mut args) = draw_request(tc, &real);
-        args["session_id"] = made["session_id"].clone();
+        match method {
+            "client.undo_close" if !fake.undoes_exactly() => continue,
+            "client.undo_close" => {}
+            _ => args["session_id"] = made["session_id"].clone(),
+        }
         tc.note(&format!("{method} {args}"));
 
         let done = control.call::<Value>(method, &args).await;
@@ -655,6 +1051,6 @@ async fn compare(tc: &hegel::TestCase, endpoint: &str) {
         }
         real = view().await;
         refocus(&mut fake, &real, &args);
-        assert_eq!(outline(&fake), outline(&real));
+        assert_eq!(outline(&fake, &known), outline(&real, &known));
     }
 }

@@ -17,6 +17,9 @@ pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
 pub const BLOCK: &str = "block:00000000-0000-0000-0000-00000000cccc";
 
+/// How long a window has to open.
+pub const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The picker the daemon was started with.
 pub const PICKER: &str = "wofi --dmenu";
 
@@ -60,6 +63,10 @@ impl Clock {
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
     pub wm: FakeWm,
+    /// Stopped, if the test says when time passes.
+    pub clock: Option<Clock>,
+    /// How many windows the user closed.
+    pub quits: usize,
     endpoint: String,
     launcher: Launcher,
     dir: PathBuf,
@@ -93,13 +100,15 @@ impl Rig {
             term: None,
             rex: "rex".into(),
             exe: "rextile".into(),
-            spawn_timeout: Duration::from_secs(60),
+            spawn_timeout: SPAWN_TIMEOUT,
             programs: Arc::new(programs),
         };
         let daemon = run(&wm, &endpoint, &launcher, &dir);
         Self {
             daemon,
             wm,
+            clock: None,
+            quits: 0,
             endpoint,
             launcher,
             dir,

@@ -59,6 +59,8 @@ struct State {
     /// How often windows were floated or moved so.
     floated: usize,
     shown: Option<String>,
+    /// Every tab that was on screen so far.
+    seen: BTreeSet<String>,
     /// The class of the focused window.
     focused: Option<String>,
     /// The addresses of windows, the one focused last at the end.
@@ -76,11 +78,12 @@ impl State {
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
     }
 
-    /// Put the focus on the window of the tab on screen that had it last.
+    /// Put the focus on the window that had it last in the tab on screen, or without one, of
+    /// those in no tab.
     fn refocus(&mut self) {
         let there = |address: &&String| {
             let window = self.windows.iter().find(|w| w.address == **address);
-            window.is_some_and(|w| w.hidden.is_some() && w.hidden == self.shown)
+            window.is_some_and(|w| w.hidden == self.shown)
         };
         let last = self.used.iter().rev().find(there).cloned();
         self.focus(last.as_deref());
@@ -214,6 +217,28 @@ impl FakeWm {
         state.windows.iter().map(|w| w.class.clone()).collect()
     }
 
+    /// Whether a tab was ever on screen.
+    pub fn has_shown(&self, tab: &str) -> bool {
+        self.state().seen.contains(tab)
+    }
+
+    /// Forget which tabs were on screen, as a new daemon has.
+    pub fn unsee(&self) {
+        let mut state = self.state();
+        state.seen = state.shown.iter().cloned().collect();
+    }
+
+    /// The user moves the window of `block` out of every tab.
+    pub fn take_out(&self, block: &str) {
+        let mut state = self.state();
+        let class = block_class(block);
+        let mut windows = state.windows.iter_mut();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        window.hidden = None;
+        let address = window.address.clone();
+        state.tell(Event::WindowMoved { address });
+    }
+
     /// The tab on screen.
     pub fn shown(&self) -> Option<String> {
         self.state().shown.clone()
@@ -318,7 +343,8 @@ impl FakeWm {
         Some(filling.class.clone())
     }
 
-    /// The user holds the window of `block` over `tab`, or over a plain workspace.
+    /// The user holds the window of `block` over `tab`, which is on screen then, or over a plain
+    /// workspace. It has the focus.
     pub fn hold(&self, block: &str, tab: Option<&str>) {
         let mut state = self.state();
         state.tell(Event::PaneHeld {
@@ -329,6 +355,12 @@ impl FakeWm {
         let window = windows.find(|w| w.class == class).expect("it is open");
         window.hidden = tab.map(str::to_string);
         let address = window.address.clone();
+        if tab.is_some() && state.shown.as_deref() != tab {
+            state.shown = tab.map(str::to_string);
+            state.seen.extend(tab.map(str::to_string));
+            state.tell(Event::TabShown(tab.map(str::to_string)));
+        }
+        state.focus(Some(&address));
         state.tell(Event::WindowMoved { address });
     }
 
@@ -501,6 +533,7 @@ impl Wm for FakeWm {
         }
         if state.shown.as_deref() != Some(tab) {
             state.shown = Some(tab.into());
+            state.seen.insert(tab.into());
             state.refocus();
         }
         state.tell(Event::TabShown(Some(tab.into())));
