@@ -23,6 +23,8 @@ const DEFAULT_BACKGROUND: &str = "\x1b[49m";
 /// Modes that change how cells print, and the value each keeps while the cells are painted.
 const CELL_MODES: &[(Mode, bool)] = &[(Mode::WRAPAROUND, true), (Mode::INSERT, false)];
 const RESTORE_CURSOR: &[u8] = b"\x1b8";
+/// Also puts the cursor at the top left of the scroll margins.
+const ENTER_ORIGIN_MODE: &[u8] = b"\x1b[?6h";
 
 const POP_KITTY_FLAGS: &[u8] = b"\x1b[<u";
 
@@ -105,11 +107,11 @@ pub struct Painted {
 ///
 /// Not carried, for lack of a way to read or write them: per-cell protection (DECSCA), a pending
 /// single shift, modes saved with XTSAVE, the character REP repeats, origin mode with the cursor
-/// outside the scroll margins. A cursor waiting to wrap over a blank cell loses the cell's
-/// background: the formatter recreates the wait by printing a space there and erasing it. A
-/// broken soft wrap, such as a continuation erased or its head scrolled away by a scroll region,
-/// or the last cell before the wrap emptied, comes out differently: rows are written joined, for
-/// the local terminal to wrap again. A continuation that starts with erased cells loses them and
+/// outside the scroll margins or waiting to wrap in them. A cursor waiting to wrap over a blank
+/// cell loses the cell's background: the formatter recreates the wait by printing a space there
+/// and erasing it. A broken soft wrap, such as a continuation erased or its head scrolled away by
+/// a scroll region, or the last cell before the wrap emptied, comes out differently: rows are
+/// written joined, for the local terminal to wrap again. A continuation that starts with erased cells loses them and
 /// what follows on its row, which lands on the row before: the formatter writes erased cells as
 /// cursor movement, which doesn't wrap. When that wrap scrolls, the new row's blank cells take the
 /// background of the character that wrapped, which differs if it was recolored later. An image
@@ -132,11 +134,12 @@ pub fn paint(stream: &[u8]) -> Result<Option<Painted>> {
         painter.kitty_stack(ENTER_ALT_SCREEN)?;
         painter.erase_background(ENTER_ALT_SCREEN)?;
         painter.vt.extend_from_slice(LEAVE_ALT_SCREEN);
-        painter.screen(b"")?;
+        painter.screen(b"", terminal)?;
     } else {
-        painter.screen(LEAVE_ALT_SCREEN)?;
+        let primary = painter.whole(LEAVE_ALT_SCREEN)?;
+        painter.screen(LEAVE_ALT_SCREEN, primary)?;
         painter.vt.extend_from_slice(ENTER_ALT_SCREEN);
-        painter.screen(b"")?;
+        painter.screen(b"", terminal)?;
     }
 
     Ok(Some(Painted {
@@ -154,17 +157,20 @@ struct Painter<'a> {
 
 impl Painter<'_> {
     /// Paint the screen the snapshot shows after `output`, with its saved cursor and images.
-    fn screen(&mut self, output: &[u8]) -> Result<()> {
+    /// `shown` is the whole terminal then.
+    fn screen(&mut self, output: &[u8], shown: Terminal) -> Result<()> {
         self.saved_cursor(output)?;
-        self.state(self.after(output)?)?;
-        images::write(&self.after(output)?, &mut self.vt)?;
+        self.state(shown)?;
+        if let Some(shown) = &self.last {
+            images::write(shown, &mut self.vt)?;
+        }
         self.kitty_stack(output)
     }
 
     /// Save the cursor that DECRC restores on the screen the snapshot shows after `output`.
     fn saved_cursor(&mut self, output: &[u8]) -> Result<()> {
         let saved = [output, ERASE_ALL, RESTORE_CURSOR].concat();
-        self.state(self.after(&saved)?)?;
+        self.state(self.visible(&saved)?)?;
         self.vt.extend_from_slice(SAVE_CURSOR);
         Ok(())
     }
@@ -172,7 +178,7 @@ impl Painter<'_> {
     /// Push the Kitty keyboard flags stack of the screen the snapshot shows after `output`,
     /// bottom first. The formatter writes only the top.
     fn kitty_stack(&mut self, output: &[u8]) -> Result<()> {
-        let mut terminal = self.after(output)?;
+        let mut terminal = self.visible(output)?;
         let mut stack = Vec::with_capacity(KITTY_STACK_LEN);
         for _ in 0..KITTY_STACK_LEN {
             stack.push(terminal.kitty_keyboard_flags()?);
@@ -193,7 +199,7 @@ impl Painter<'_> {
     /// Set the background color that the screen the snapshot shows after `output` erased with,
     /// as seen in its first cell.
     fn erase_background(&mut self, output: &[u8]) -> Result<()> {
-        let terminal = self.after(output)?;
+        let terminal = self.visible(output)?;
         let cell = terminal
             .grid_ref(Point::Active(PointCoordinate { x: 0, y: 0 }))?
             .cell()?;
@@ -212,8 +218,19 @@ impl Painter<'_> {
     }
 
     /// The snapshot's terminal after `output`.
-    fn after(&self, output: &[u8]) -> Result<Terminal> {
+    fn whole(&self, output: &[u8]) -> Result<Terminal> {
         let (mut terminal, _) = decode(self.stream)?.context("snapshot cut short")?;
+        terminal.vt_write(output);
+        Ok(terminal)
+    }
+
+    /// The same without scrollback and images, which take most of the time to decode.
+    fn visible(&self, output: &[u8]) -> Result<Terminal> {
+        let mut decoder = Decoder::from_slice(self.stream);
+        decoder.ready().context("decoding snapshot")?;
+        let mut terminal = decoder
+            .into_terminal()
+            .context("decoder kept no terminal")?;
         terminal.vt_write(output);
         Ok(terminal)
     }
@@ -224,7 +241,7 @@ impl Painter<'_> {
     /// Modes are written here, not by the formatter, which would write them before the cells: with
     /// autowrap off the joined rows of a soft wrap would not wrap again, insert mode would shift
     /// them, and on the alternate screen its `?1049h` would save the cursor again.
-    fn state(&mut self, terminal: Terminal) -> Result<()> {
+    fn state(&mut self, mut terminal: Terminal) -> Result<()> {
         let blank;
         let from = match &self.last {
             Some(last) => last,
@@ -248,19 +265,48 @@ impl Painter<'_> {
                 write_mode(mode, value, &mut self.vt);
             }
         }
+        if counts_from_margins(&terminal)? {
+            enter_origin_mode(&mut terminal, &mut self.vt)?;
+        }
 
         self.last = Some(terminal);
         Ok(())
     }
 }
 
+/// Whether the formatter's cursor position, which counts from the screen's top left, would be
+/// taken as one from the margins. While the cursor waits to wrap, the mode has to come first:
+/// moving the cursor ends the wait.
+fn counts_from_margins(terminal: &Terminal) -> Result<bool> {
+    Ok(terminal.mode(Mode::ORIGIN)? && !terminal.is_cursor_pending_wrap()?)
+}
+
+/// Enter origin mode with the cursor where `terminal` has it.
+fn enter_origin_mode(terminal: &mut Terminal, out: &mut Vec<u8>) -> Result<()> {
+    let (x, y) = (terminal.cursor_x()?, terminal.cursor_y()?);
+    // The margins can't be read, but the cursor goes to their top left.
+    terminal.vt_write(ENTER_ORIGIN_MODE);
+    let (left, top) = (terminal.cursor_x()?, terminal.cursor_y()?);
+    // One outside the margins can't be reached.
+    let (column, row) = (x.saturating_sub(left) + 1, y.saturating_sub(top) + 1);
+    let back = format!("\x1b[{row};{column}H");
+    terminal.vt_write(back.as_bytes());
+
+    out.extend_from_slice(ENTER_ORIGIN_MODE);
+    out.extend_from_slice(back.as_bytes());
+    Ok(())
+}
+
 /// Set each mode that differs between `from`, after [`RESET_ASSUMED_DEFAULTS`], and `to` to its
-/// value in `to`, except [`CELL_MODES`], which get the value they keep for painting cells.
+/// value in `to`, except [`CELL_MODES`], which get the value they keep for painting cells, and
+/// origin mode where it [has to wait](counts_from_margins).
 fn write_changed_modes(from: &Terminal, to: &Terminal, out: &mut Vec<u8>) -> Result<()> {
+    let origin_waits = counts_from_margins(to)?;
     for &mode in PLAIN_MODES {
         let painting = CELL_MODES.iter().find(|(cell_mode, _)| *cell_mode == mode);
         let value = match painting {
             Some(&(_, value)) => value,
+            None if mode == Mode::ORIGIN && origin_waits => false,
             None => to.mode(mode)?,
         };
         let was = mode == Mode::LEFT_RIGHT_MARGIN || from.mode(mode)?;

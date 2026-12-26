@@ -193,6 +193,36 @@ fn paint_restores_tricky_state() {
     assert!(failures.is_empty(), "not restored: {failures:?}");
 }
 
+/// Under origin mode, positions count from the scroll margins.
+#[hegel::test]
+fn paint_restores_the_cursor_in_origin_mode(tc: hegel::TestCase) {
+    use hegel::generators::{integers, sampled_from};
+
+    const COLS: u16 = 20;
+    const ROWS: u16 = 6;
+    let pick = |low: u16, high: u16| tc.draw(integers::<u16>().min_value(low).max_value(high));
+    let top = pick(1, ROWS - 1);
+    let bottom = pick(top + 1, ROWS);
+    let left = pick(1, COLS - 1);
+    let right = pick(left + 1, COLS);
+    let (row, column) = (pick(1, bottom - top + 1), pick(1, right - left + 1));
+    let screen = tc.draw(sampled_from(vec!["", "\x1b[?1049h"]));
+    let save = tc.draw(sampled_from(vec!["", "\x1b7"]));
+
+    let mut source = Terminal::new(Options {
+        cols: COLS,
+        rows: ROWS,
+        ..Options::default()
+    })
+    .unwrap();
+    let output = format!(
+        "a\r\nbc{screen}\x1b[{top};{bottom}r\x1b[?69h\x1b[{left};{right}s\x1b[?6h\x1b[{row};{column}H{save}"
+    );
+    source.vt_write(output.as_bytes());
+    let stream = ghostty_vt::snapshot::encode(&source).unwrap();
+    assert_paint_restores(&stream, b"X\x1b[1;1HY\x1b[?6l");
+}
+
 /// An image's pixels come between the snapshot's history pages; text around it must survive.
 #[test]
 fn paint_restores_text_around_an_image() {
