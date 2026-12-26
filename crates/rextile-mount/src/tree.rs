@@ -431,6 +431,8 @@ mod tests {
         }
         assert_eq!(read, whole[..told.min(whole.len())]);
         sender.join().unwrap();
+        // The next case has the same folder.
+        assert!(tree.copied());
     }
 
     #[test]
