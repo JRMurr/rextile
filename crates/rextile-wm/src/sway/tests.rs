@@ -1,7 +1,10 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use super::*;
 use crate::changes::{changes, tests::follow};
 use crate::model::{Area, Direction, PROMPT_CLASS, block_class, class_block};
-use crate::testing::{PATIENCE, draw_parts, draw_tree, read_parts, scratch};
+use crate::testing::{FakeWm, PATIENCE, draw_parts, draw_tree, read_parts, scratch};
 
 const TREE: &str = include_str!("../../../../fixtures/sway-tree.json");
 const WORKSPACES: &str = include_str!("../../../../fixtures/sway-workspaces.json");
@@ -823,4 +826,120 @@ fn a_pane_too_small_to_size_is_left_alone() {
     // 36 px of 320.
     assert!(sized(0.1125).is_empty(), "{:?}", sized(0.1125));
     assert_eq!(sized(0.5), ["[con_id=0] resize set height 160 px"]);
+}
+
+/// What of the windows [`FakeWm`] has to get right.
+async fn seen(
+    wm: &dyn Wm,
+) -> (
+    BTreeSet<(String, Option<String>)>,
+    BTreeSet<String>,
+    Option<String>,
+) {
+    let windows = wm.windows().await.unwrap().into_iter();
+    let windows = windows.map(|w| (w.class, w.hidden)).collect();
+    let shown = wm.shown_tabs().await.unwrap();
+    (windows, shown, wm.focused().await.unwrap())
+}
+
+/// The daemon's tests rely on the fake: windows, tabs and the focus end up in it as in sway.
+#[hegel::test(test_cases = 150)]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
+    use hegel::generators::{integers, sampled_from};
+
+    const TABS: [&str; 2] = ["rex-0000000e-0000000a", "rex-0000000e-0000000b"];
+    const STEPS: usize = 12;
+    // Sway goes by the first tab a class was opened in, also once its window is gone.
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let sway = Sway::running(Path::new(&dir)).unwrap();
+        let fake = FakeWm::default();
+        // Of an earlier case or test, maybe on another output.
+        for tab in sway.shown_tabs().await.unwrap() {
+            sway.hide(&tab).await.unwrap();
+        }
+        sway.run("workspace main").await.unwrap();
+        for window in sway.windows().await.unwrap() {
+            sway.close(&window.address).await.unwrap();
+        }
+        settle(&sway, &fake).await;
+
+        for _ in 0..tc.draw(integers::<usize>().min_value(4).max_value(STEPS)) {
+            let what = [
+                "spawn", "spawn", "show", "show", "hide", "move", "close", "focus",
+            ];
+            let what = tc.draw(sampled_from(what.to_vec()));
+            let tab = tc.draw(sampled_from(TABS.to_vec()));
+            let open = fake.open();
+            if open.is_empty() && matches!(what, "move" | "close" | "focus") {
+                continue;
+            }
+            let class = match what {
+                "spawn" => {
+                    let n = OPENED.fetch_add(1, Ordering::Relaxed);
+                    block_class(&format!("block:twin{n}"))
+                }
+                "show" | "hide" => String::new(),
+                _ => tc.draw(sampled_from(open)),
+            };
+            tc.note(&format!("{what} {class} {tab}"));
+            for wm in [&sway as &dyn Wm, &fake] {
+                let windows = wm.windows().await.unwrap();
+                let window = windows.into_iter().find(|w| w.class == class);
+                let address = window
+                    .as_ref()
+                    .map(|w| w.address.as_str())
+                    .unwrap_or_default();
+                match what {
+                    "spawn" => {
+                        let foot = format!("foot --app-id {class} sleep 600");
+                        wm.spawn(&foot, &class, tab, Manner::Tiled).await.unwrap();
+                    }
+                    "show" => wm.show(tab).await.unwrap(),
+                    "hide" => wm.hide(tab).await.unwrap(),
+                    "move" => wm.move_to(address, tab).await.unwrap(),
+                    "close" => wm.close(address).await.unwrap(),
+                    // The daemon does so on screen only.
+                    _ => {
+                        let home = window.as_ref().and_then(|w| w.hidden.clone());
+                        if fake.shown() == home {
+                            wm.give_focus(address).await.unwrap();
+                        }
+                    }
+                }
+            }
+            settle(&sway, &fake).await;
+        }
+    });
+}
+
+/// Wait until sway is as the fake is. Once it wasn't, not for long: hegel then looks for a
+/// smaller case, which takes many.
+async fn settle(sway: &Sway, fake: &FakeWm) {
+    const BRIEFLY: Duration = Duration::from_millis(300);
+    static DIFFERED: AtomicBool = AtomicBool::new(false);
+    let patience = match DIFFERED.load(Ordering::Relaxed) {
+        true => BRIEFLY,
+        false => PATIENCE,
+    };
+    let deadline = Instant::now() + patience;
+    let wanted = seen(fake).await;
+    loop {
+        let is = seen(sway).await;
+        if is == wanted {
+            return;
+        }
+        if Instant::now() > deadline {
+            DIFFERED.store(true, Ordering::Relaxed);
+            panic!("sway: {is:?}, the fake: {wanted:?}");
+        }
+        crate::testing::moment().await;
+    }
 }

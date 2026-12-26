@@ -12,7 +12,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
 pub use rex_fake::{Answer, PATIENCE, fake_rex, scratch};
-pub use wm::FakeWm;
+pub use wm::{FakeWm, Speed};
 
 /// A `session.view` result: one tab holding `blocks`, side by side.
 pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {

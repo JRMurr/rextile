@@ -1006,6 +1006,7 @@ async fn float_floats_the_focused_pane_and_tiles_it_again() {
         };
     })
     .await;
+    rig.wm.focus(None);
     assert!(send(&Request::Float).await.is_err(), "nothing is focused");
 
     rig.wm.focus(Some(&block_class(FLOATED)));
@@ -1294,6 +1295,7 @@ async fn fills(rig: &Rig, rexs: &Zoomed, block: Option<&str>) {
 async fn zoom_zooms_the_focused_pane_and_restores_it() {
     let (rig, rexs) = zooming("zoom-key", None).await;
     send(&Request::Show(TAB.into())).await.unwrap();
+    rig.wm.focus(None);
     assert!(send(&Request::Zoom).await.is_err(), "nothing is focused");
 
     rig.wm.focus(Some(&block_class(FLOATED)));

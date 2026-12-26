@@ -16,6 +16,22 @@ const ASTRAY: [f64; 4] = [0.9, 0.9, 1.0, 1.0];
 /// The process of a window that has none.
 const NOBODY: i32 = 0;
 
+/// When windows open and close.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Speed {
+    /// At once.
+    #[default]
+    Prompt,
+    /// Once the test says so, as on a busy machine.
+    Held,
+}
+
+/// A window asked for that hasn't opened yet.
+struct Coming {
+    class: String,
+    tab: String,
+}
+
 /// Clones share one state: a test keeps one and gives the daemon another.
 #[derive(Clone, Default)]
 pub struct FakeWm(Arc<Mutex<State>>);
@@ -23,6 +39,11 @@ pub struct FakeWm(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     windows: Vec<Placed>,
+    speed: Speed,
+    /// Oldest first.
+    coming: Vec<Coming>,
+    /// The addresses of windows asked to close that haven't yet, oldest first.
+    going: Vec<String>,
     /// The addresses of windows that ignore being closed.
     frozen: BTreeSet<String>,
     /// Windows opened so far, which numbers the next.
@@ -40,6 +61,8 @@ struct State {
     shown: Option<String>,
     /// The class of the focused window.
     focused: Option<String>,
+    /// The addresses of windows, the one focused last at the end.
+    used: Vec<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
     /// How many tabs were left.
@@ -51,6 +74,72 @@ struct State {
 impl State {
     fn tell(&mut self, event: Event) {
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
+    }
+
+    /// Put the focus on the window of the tab on screen that had it last.
+    fn refocus(&mut self) {
+        let there = |address: &&String| {
+            let window = self.windows.iter().find(|w| w.address == **address);
+            window.is_some_and(|w| w.hidden.is_some() && w.hidden == self.shown)
+        };
+        let last = self.used.iter().rev().find(there).cloned();
+        self.focus(last.as_deref());
+    }
+
+    fn focus(&mut self, address: Option<&str>) {
+        let window = self
+            .windows
+            .iter()
+            .find(|w| Some(w.address.as_str()) == address);
+        let class = window.map(|w| w.class.clone());
+        if let Some(address) = address {
+            self.used.retain(|a| a != address);
+            self.used.push(address.into());
+        }
+        if self.focused == class {
+            return;
+        }
+        self.focused = class.clone();
+        if let Some(class) = class {
+            self.tell(Event::WindowFocused { class });
+        }
+    }
+
+    fn open(&mut self, Coming { class, tab }: Coming) {
+        self.opened += 1;
+        let address = self.opened.to_string();
+        // It takes the focus.
+        self.end_zoom(&tab);
+        self.windows.push(Placed {
+            address: address.clone(),
+            class: class.clone(),
+            hidden: Some(tab.clone()),
+            pid: NOBODY,
+            zoom: Zoom::Out,
+        });
+        self.tell(Event::WindowOpened {
+            address: address.clone(),
+            class,
+        });
+        match self.shown.as_ref() == Some(&tab) {
+            true => self.focus(Some(&address)),
+            // One opened out of sight is the last to get it.
+            false => self.used.insert(0, address),
+        }
+    }
+
+    fn remove(&mut self, address: &str) -> Result<()> {
+        let class = self.window(address)?.class.clone();
+        self.windows.retain(|w| w.address != address);
+        self.used.retain(|a| a != address);
+        self.stack.retain(|a| a != address);
+        self.tell(Event::WindowClosed {
+            address: address.into(),
+        });
+        if self.focused.as_ref() == Some(&class) {
+            self.refocus();
+        }
+        Ok(())
     }
 
     /// What Hyprland does when another window of the tab gets the focus.
@@ -83,6 +172,51 @@ impl State {
 impl FakeWm {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().expect("no panic holds it")
+    }
+
+    /// From now on, windows open and close at `speed`.
+    pub fn set_speed(&self, speed: Speed) {
+        self.state().speed = speed;
+    }
+
+    /// How many windows were asked for that haven't opened.
+    pub fn coming(&self) -> usize {
+        self.state().coming.len()
+    }
+
+    /// How many windows were asked to close and haven't.
+    pub fn going(&self) -> usize {
+        self.state().going.len()
+    }
+
+    /// The `n`th window that is coming opens.
+    pub fn arrive(&self, n: usize) {
+        let mut state = self.state();
+        let coming = state.coming.remove(n);
+        state.open(coming);
+    }
+
+    /// The `n`th window that is coming never opens, as when its terminal crashes.
+    pub fn lose(&self, n: usize) {
+        self.state().coming.remove(n);
+    }
+
+    /// The `n`th window that is going closes.
+    pub fn depart(&self, n: usize) {
+        let mut state = self.state();
+        let address = state.going.remove(n);
+        state.remove(&address).expect("it is open");
+    }
+
+    /// The class of each window that is open.
+    pub fn open(&self) -> Vec<String> {
+        let state = self.state();
+        state.windows.iter().map(|w| w.class.clone()).collect()
+    }
+
+    /// The tab on screen.
+    pub fn shown(&self) -> Option<String> {
+        self.state().shown.clone()
     }
 
     /// Send an event to who listens.
@@ -208,7 +342,14 @@ impl FakeWm {
 
     /// The user focuses a window, or none.
     pub fn focus(&self, class: Option<&str>) {
-        self.state().focused = class.map(str::to_string);
+        let mut state = self.state();
+        let mut windows = state.windows.iter();
+        let window = windows.find(|w| Some(w.class.as_str()) == class);
+        match window.map(|w| w.address.clone()) {
+            Some(address) => state.focus(Some(&address)),
+            // Such as one of another program.
+            None => state.focused = class.map(str::to_string),
+        }
     }
 
     pub fn focused_class(&self) -> Option<String> {
@@ -271,22 +412,15 @@ impl Wm for FakeWm {
 
     async fn spawn(&self, _command: &str, class: &str, tab: &str, _manner: Manner) -> Result<()> {
         let mut state = self.state();
-        state.opened += 1;
         state.spawned.push(class.into());
-        let address = state.opened.to_string();
-        // It takes the focus.
-        state.end_zoom(tab);
-        state.windows.push(Placed {
-            address: address.clone(),
+        let coming = Coming {
             class: class.into(),
-            hidden: Some(tab.into()),
-            pid: NOBODY,
-            zoom: Zoom::Out,
-        });
-        state.tell(Event::WindowOpened {
-            address,
-            class: class.into(),
-        });
+            tab: tab.into(),
+        };
+        match state.speed {
+            Speed::Prompt => state.open(coming),
+            Speed::Held => state.coming.push(coming),
+        }
         Ok(())
     }
 
@@ -333,7 +467,8 @@ impl Wm for FakeWm {
 
     async fn give_focus(&self, address: &str) -> Result<()> {
         let mut state = self.state();
-        state.focused = Some(state.window(address)?.class.clone());
+        state.window(address)?;
+        state.focus(Some(address));
         Ok(())
     }
 
@@ -364,14 +499,9 @@ impl Wm for FakeWm {
         if state.shown.as_deref() != Some(tab) {
             state.end_zoom(tab);
         }
-        state.shown = Some(tab.into());
-        // None is there to have it.
-        if !state
-            .windows
-            .iter()
-            .any(|w| w.hidden.as_deref() == Some(tab))
-        {
-            state.focused = None;
+        if state.shown.as_deref() != Some(tab) {
+            state.shown = Some(tab.into());
+            state.refocus();
         }
         state.tell(Event::TabShown(Some(tab.into())));
         Ok(())
@@ -381,6 +511,7 @@ impl Wm for FakeWm {
         let mut state = self.state();
         if state.shown.as_deref() == Some(tab) {
             state.shown = None;
+            state.refocus();
             state.tell(Event::TabShown(None));
         }
         Ok(())
@@ -388,7 +519,12 @@ impl Wm for FakeWm {
 
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         let mut state = self.state();
-        state.window(address)?.hidden = Some(tab.into());
+        let window = state.window(address)?;
+        window.hidden = Some(tab.into());
+        let class = window.class.clone();
+        if state.focused == Some(class) && state.shown.as_deref() != Some(tab) {
+            state.refocus();
+        }
         // Another workspace can be on another monitor, which moves a floating one.
         if let Some(area) = state.floating.get_mut(address) {
             *area = ASTRAY.into();
@@ -404,12 +540,13 @@ impl Wm for FakeWm {
         if state.frozen.contains(address) {
             return Ok(());
         }
-        let before = state.windows.len();
-        state.windows.retain(|w| w.address != address);
-        ensure!(state.windows.len() < before, "no window {address}");
-        state.tell(Event::WindowClosed {
-            address: address.into(),
-        });
+        if state.speed == Speed::Prompt {
+            return state.remove(address);
+        }
+        state.window(address)?;
+        if !state.going.iter().any(|a| a == address) {
+            state.going.push(address.into());
+        }
         Ok(())
     }
 
