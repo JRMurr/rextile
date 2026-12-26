@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Corners,
     CursorStyle, DispatchPhase, Div, Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle,
@@ -18,6 +18,7 @@ use gpui::{
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
+    arrival::Arrival,
     drag::Cell,
     grid::{
         Beat, ClipboardLocation, Copy, Cursor, Did, Focus, Frame, Grid, Row, Rule, Ruled,
@@ -72,15 +73,13 @@ const RANG: &str = "🔔 ";
 const TOUCHPAD_SPEED: f32 = 1.7;
 const SENDING: &str = "Sending the file…";
 const FAINT: f32 = 0.5;
-/// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
-const LONGEST_SNAPSHOT: usize = 64 << 20;
 
 /// How far a stream is.
 enum Stream {
     /// Its snapshot is still arriving.
     Arriving {
         nonce: u64,
-        received: Vec<u8>,
+        arrival: Arrival,
     },
     Live(Splitter),
     /// Nothing of it can be shown.
@@ -212,7 +211,7 @@ impl View {
             link,
             stream: Stream::Arriving {
                 nonce: 0,
-                received: Vec::new(),
+                arrival: Arrival::default(),
             },
             grid: None,
             gallery: Gallery::default(),
@@ -283,7 +282,7 @@ impl View {
             Update::Started { nonce } => {
                 self.stream = Stream::Arriving {
                     nonce,
-                    received: Vec::new(),
+                    arrival: Arrival::default(),
                 };
             }
             Update::Bytes(bytes) => match self.show(bytes) {
@@ -320,15 +319,9 @@ impl View {
         let output = match &mut self.stream {
             Stream::Failed(_) => return Ok(Vec::new()),
             Stream::Live(_) => bytes,
-            Stream::Arriving { nonce, received } => {
-                received.extend(bytes);
-                let opened = Grid::open(received, self.theme.clone())
-                    .context("can't read Rex's snapshot; its Rex may be newer than this")?;
-                let Some((mut grid, len)) = opened else {
-                    ensure!(
-                        received.len() <= LONGEST_SNAPSHOT,
-                        "Rex's snapshot is too long"
-                    );
+            Stream::Arriving { nonce, arrival } => {
+                let open = |stream: &[u8]| Grid::open(stream, self.theme.clone());
+                let Some((mut grid, live)) = arrival.take(&bytes, open)? else {
                     return Ok(Vec::new());
                 };
                 grid.blink(self.blinks)?;
@@ -339,9 +332,8 @@ impl View {
                     grid.find(needle)?;
                 }
                 self.grid = Some(grid);
-                let rest = received.split_off(len);
                 self.stream = Stream::Live(Splitter::new(*nonce));
-                rest
+                live
             }
         };
 

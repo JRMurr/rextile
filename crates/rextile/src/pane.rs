@@ -20,7 +20,10 @@ use rextile_pane::{
     ipc::{self, Request},
     session::{Change, arrival, change, labels, program_title},
 };
-use rextile_vt::drag as terminal;
+use rextile_vt::{
+    arrival::{Arrival, Unreadable},
+    drag as terminal,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Stdout},
@@ -42,8 +45,6 @@ use crate::{
 const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
 
-/// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
-const LONGEST_SNAPSHOT: usize = 64 << 20;
 /// How long the pane shows why it ends before its window closes. The daemon opens another then.
 const READING_TIME: Duration = Duration::from_secs(5);
 
@@ -61,19 +62,6 @@ pub enum End {
     /// SIGHUP or SIGTERM: the window went away. The block keeps running.
     Hangup,
     StdinClosed,
-}
-
-/// Rex sent a snapshot this build can't decode; trying again gives the same.
-#[derive(Debug)]
-struct Unreadable;
-
-impl std::fmt::Display for Unreadable {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "can't read Rex's snapshot; its Rex may be newer than this rextile"
-        )
-    }
 }
 
 /// Show `block` here until it closes or the pane is told to stop.
@@ -442,26 +430,22 @@ impl Focus {
 /// Read the stream until its snapshot is whole, paint it over a reset terminal, and relay what
 /// followed it.
 async fn paint(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
-    let mut received = Vec::new();
+    let mut arrival = Arrival::default();
+    let painted = |stream: &[u8]| Ok(screen::paint(stream)?.map(|paint| (paint.vt, paint.len)));
     loop {
-        match stream.next().await {
-            Next::Bytes(bytes) => received.extend(bytes),
+        let bytes = match stream.next().await {
+            Next::Bytes(bytes) => bytes,
             other => bail!("stream ended before its snapshot: {other:?}"),
-        }
-
-        // A snapshot can span several messages: painted once it is whole.
-        let Some(painted) = screen::paint(&received).context(Unreadable)? else {
-            if received.len() > LONGEST_SNAPSHOT {
-                bail!(Unreadable);
-            }
+        };
+        let Some((vt, live)) = arrival.take(&bytes, painted)? else {
             continue;
         };
         out.write_all(RESET).await?;
-        out.write_all(&painted.vt).await?;
+        out.write_all(&vt).await?;
 
         let mut splitter = Splitter::new(stream.nonce);
         let mut filter = Filter::default();
-        relay(&mut splitter, &mut filter, &received[painted.len..], out).await?;
+        relay(&mut splitter, &mut filter, &live, out).await?;
         return Ok(splitter);
     }
 }
