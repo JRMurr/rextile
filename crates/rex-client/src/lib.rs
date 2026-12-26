@@ -30,10 +30,10 @@ const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test
 /// The same through `ssh`, which first logs in.
 const SSH_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How often a connection pings Rex.
-const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 /// A connection that hears nothing, not even a pong, for this long is lost: over a network, a
 /// connection can die without closing.
-const SILENCE: std::time::Duration = std::time::Duration::from_secs(15);
+const SILENCE: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// Pings at [`PING_INTERVAL`] and tells when Rex has gone silent.
 struct Heartbeat {
@@ -150,4 +150,31 @@ async fn open(endpoint: &Endpoint, path: &str, protocol: &'static str) -> Result
         .await
         .with_context(|| format!("opening {path} at {endpoint}"))?;
     Ok(websocket)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use super::*;
+
+    /// Such as once a laptop leaves its network. The user types into nothing until then.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_goes_silent_is_soon_lost() {
+        const SOON: Duration = Duration::from_secs(8);
+        let mut heartbeat = Heartbeat::new();
+        heartbeat.due().await;
+        // The answer to the ping.
+        tokio::time::advance(Duration::from_millis(50)).await;
+        heartbeat.heard();
+        let last = Instant::now();
+
+        while !heartbeat.silent() {
+            heartbeat.due().await;
+        }
+
+        assert!(last.elapsed() <= SOON, "{:?}", last.elapsed());
+    }
 }

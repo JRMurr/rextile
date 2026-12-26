@@ -27662,6 +27662,11 @@ let
         ];
         devDependencies = [
           "hegeltest"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "test-util" ];
+          }
         ];
 
       };
