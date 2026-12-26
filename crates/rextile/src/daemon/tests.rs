@@ -9,7 +9,7 @@ use crate::model::{
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
-use rextile_pane::ipc::{MoveTab, NewSession, Rename, RunAction, open};
+use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
 use rextile_pane::ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -1402,4 +1402,83 @@ fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
         }
         rig.daemon.abort();
     });
+}
+
+const FIREFOX: &str = "firefox";
+
+/// Where the focused window of another program is, as the daemon tells.
+async fn native() -> Native {
+    let native = send(&Request::Native).await.unwrap();
+    serde_json::from_value(native).unwrap()
+}
+
+async fn send_native(to: Place) {
+    let window = native().await.window;
+    send(&Request::Send(SendWindow { window, to }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn another_program_s_window_goes_into_a_tab_and_out() {
+    let rig = Rig::start("send", one_session).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    rig.wm.focus(Some(FIREFOX));
+    let was = native().await;
+    assert_eq!((was.tab, was.last), (None, None));
+
+    let home = workspace(SESSION, TAB);
+    send_native(Place::Tab(TAB.into())).await;
+    let both = BTreeSet::from([FIREFOX.to_string(), block_class(BLOCK)]);
+    assert_eq!(rig.wm.classes(&home), both);
+    assert_eq!(rig.wm.shown(), Some(home.clone()));
+    assert_eq!(rig.wm.focused_class().as_deref(), Some(FIREFOX));
+    let is = native().await;
+    assert_eq!(is.tab.as_deref(), Some(TAB));
+    assert_eq!(is.last.as_deref(), Some(TAB));
+
+    send_native(Place::Out).await;
+    assert_eq!(rig.wm.classes(&home), BTreeSet::from([block_class(BLOCK)]));
+    assert_eq!(rig.wm.focused_class().as_deref(), Some(FIREFOX));
+}
+
+#[tokio::test]
+async fn a_pane_is_not_sent() {
+    let rig = Rig::start("send-pane", one_session).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+
+    let refused = send(&Request::Native).await.unwrap_err().to_string();
+    assert!(refused.contains("Rex pane"), "{refused}");
+    let pane = rig.wm.windows().await.unwrap().remove(0).address;
+    let to = Place::Out;
+    let sent = send(&Request::Send(SendWindow { window: pane, to })).await;
+    assert!(sent.is_err());
+}
+
+#[tokio::test]
+async fn a_closed_tab_leaves_other_programs_windows_to_the_user() {
+    let closed = AtomicBool::new(false);
+    let rig = Rig::start("send-closed", move |method, payload| match method {
+        "session.close_window" => {
+            closed.store(true, Ordering::SeqCst);
+            Answer::Ok(json!({}))
+        }
+        "session.view" if closed.load(Ordering::SeqCst) => {
+            let mut view = view(SESSION, TAB, &[BLOCK]);
+            view["windows"] = json!([]);
+            view["revision"] = json!(2);
+            Answer::Ok(view)
+        }
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    rig.wm.focus(Some(FIREFOX));
+    send_native(Place::Tab(TAB.into())).await;
+
+    send(&Request::CloseTab(TAB.into())).await.unwrap();
+    assert_eq!(rig.wm.open(), [FIREFOX]);
+    assert_eq!(rig.wm.classes(&workspace(SESSION, TAB)), BTreeSet::new());
 }

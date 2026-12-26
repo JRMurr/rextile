@@ -184,6 +184,12 @@ impl Sway {
         newest(sockets.filter(|socket| answers(socket))).map(Self::at)
     }
 
+    /// The workspace a tab replaced on `output`.
+    fn replaced_on(&self, output: &str) -> Option<String> {
+        let replaced = self.replaced.lock().expect("no panic holds it");
+        replaced.get(output).cloned()
+    }
+
     async fn connect(&self) -> Result<UnixStream> {
         dial(&self.socket).await
     }
@@ -383,10 +389,7 @@ impl Wm for Sway {
         let Some(shown) = screen.named(tab).filter(|t| t.visible) else {
             return Ok(());
         };
-        let replaced = {
-            let replaced = self.replaced.lock().expect("no panic holds it");
-            replaced.get(&shown.output).cloned()
-        };
+        let replaced = self.replaced_on(&shown.output);
         let back = switch(&screen.beneath(&shown.output, replaced));
 
         let elsewhere = screen.focused().filter(|w| w.output != shown.output);
@@ -483,6 +486,23 @@ impl Wm for Sway {
         .await
     }
 
+    async fn release(&self, address: &str) -> Result<()> {
+        let windows = self.tree().await?.windows();
+        let window = windows.into_iter().find(|w| w.address == address);
+        let window = window.with_context(|| format!("no window {address}"))?;
+        let Some(tab) = window.hidden else {
+            return Ok(());
+        };
+
+        let screen = Screen(self.workspaces().await?);
+        let output = &screen.named(&tab).with_context(|| gone(&tab))?.output;
+        let behind = quoted(&screen.beneath(output, self.replaced_on(output)));
+        self.run(&format!(
+            "[con_id={address}] move --no-auto-back-and-forth container to workspace {behind}"
+        ))
+        .await
+    }
+
     async fn close(&self, address: &str) -> Result<()> {
         self.run(&format!("[con_id={address}] kill")).await
     }
@@ -491,7 +511,7 @@ impl Wm for Sway {
         Ok(self.tree().await?.windows())
     }
 
-    async fn focused(&self) -> Result<Option<String>> {
+    async fn focused(&self) -> Result<Option<Placed>> {
         Ok(self.tree().await?.focused())
     }
 
@@ -560,12 +580,17 @@ impl Node {
         }
     }
 
-    /// The class of the focused window under it.
-    fn focused(&self) -> Option<String> {
+    /// The focused window under it.
+    fn focused(&self) -> Option<Placed> {
+        let focused = self.focused_id()?.to_string();
+        self.windows().into_iter().find(|w| w.address == focused)
+    }
+
+    fn focused_id(&self) -> Option<i64> {
         if self.focused && self.pid.is_some() {
-            return Some(self.class().unwrap_or_default().into());
+            return Some(self.id);
         }
-        self.children().find_map(Node::focused)
+        self.children().find_map(Node::focused_id)
     }
 }
 

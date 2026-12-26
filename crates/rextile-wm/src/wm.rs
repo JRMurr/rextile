@@ -178,12 +178,15 @@ pub trait Wm: Send + Sync {
     /// Move a window to a tab, without moving focus.
     async fn move_to(&self, address: &str, tab: &str) -> Result<()>;
 
+    /// Move a window out of its tab, to the user's workspace behind it, without moving focus.
+    async fn release(&self, address: &str) -> Result<()>;
+
     async fn close(&self, address: &str) -> Result<()>;
 
     async fn windows(&self) -> Result<Vec<Placed>>;
 
-    /// The focused window's class; `None` without a focused window.
-    async fn focused(&self) -> Result<Option<String>>;
+    /// The focused window, if any.
+    async fn focused(&self) -> Result<Option<Placed>>;
 
     /// The tabs shown on any monitor.
     async fn shown_tabs(&self) -> Result<BTreeSet<String>>;

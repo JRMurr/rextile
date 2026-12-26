@@ -19,7 +19,8 @@ use config::Config;
 use listing::ForwardEntry;
 use rex_client::{Server, control::Block};
 use rextile_pane::ipc::{
-    self, MoveTab, NewHost, NewSession, Open, Rename, Request, RunAction, Side,
+    self, MoveTab, Native, NewHost, NewSession, Open, Place, Rename, Request, RunAction,
+    SendWindow, Side,
 };
 use rextile_vt::{input, queries, screen, title, tty};
 #[cfg(test)]
@@ -101,6 +102,12 @@ enum Command {
     },
     /// Return the focused pane to its tab, from wherever its window was moved, and show the tab.
     Back,
+    /// Move the focused window of another program into a tab, and show it there. Rex isn't told.
+    Send {
+        /// A session, for its active tab, or a tab by ID; without one, pick in rofi, or the
+        /// configured picker, which also offers to take the window out of its tab.
+        target: Option<String>,
+    },
     /// Close the focused pane's block. Its program ends 5 minutes later, unless `undo-close`
     /// brings it back.
     Close,
@@ -201,6 +208,19 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
         Command::Back => Request::Back,
+        Command::Send { target: None } => {
+            let mut picker = menu::Picker::find(cli.config.as_deref()).await?;
+            return menu::send(&mut picker).await;
+        }
+        Command::Send {
+            target: Some(target),
+        } => {
+            let native: Native = serde_json::from_value(ipc::send(&Request::Native).await?)?;
+            Request::Send(SendWindow {
+                window: native.window,
+                to: Place::Tab(target),
+            })
+        }
         Command::Close => Request::Close,
         Command::UndoClose => Request::UndoClose,
         Command::Float => Request::Float,

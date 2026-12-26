@@ -56,6 +56,13 @@ struct WorkspaceRef {
     name: String,
 }
 
+/// A workspace that isn't special.
+#[derive(Debug, Deserialize)]
+struct Regular {
+    /// What dispatchers take for it: its number, or its name without one.
+    address: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct Monitor {
     id: i64,
@@ -71,6 +78,9 @@ struct Monitor {
     /// What bars take: left, top, right and bottom.
     reserved: [f64; 4],
     focused: bool,
+    /// The one behind `special`.
+    #[serde(rename = "activeWorkspace")]
+    regular: Regular,
     #[serde(rename = "specialWorkspace")]
     special: WorkspaceRef,
 }
@@ -82,6 +92,21 @@ struct Rect {
     y: i64,
     width: i64,
     height: i64,
+}
+
+impl From<Client> for Placed {
+    fn from(client: Client) -> Self {
+        Self {
+            address: client.address,
+            class: client.class,
+            hidden: special_name(&client.workspace.name),
+            pid: client.pid,
+            zoom: match client.fullscreen {
+                MAXIMIZED => Zoom::In,
+                _ => Zoom::Out,
+            },
+        }
+    }
 }
 
 impl Monitor {
@@ -304,7 +329,13 @@ impl Wm for Hypr {
     }
 
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
-        self.dispatch(&move_silent(address, tab)).await
+        self.dispatch(&move_silent(address, &special(tab))).await
+    }
+
+    async fn release(&self, address: &str) -> Result<()> {
+        let (_, of) = self.locate(address).await?;
+        self.dispatch(&move_silent(address, &of.regular.address))
+            .await
     }
 
     async fn close(&self, address: &str) -> Result<()> {
@@ -312,28 +343,13 @@ impl Wm for Hypr {
     }
 
     async fn windows(&self) -> Result<Vec<Placed>> {
-        let placed = self.clients().await?.into_iter().map(|client| Placed {
-            address: client.address,
-            class: client.class,
-            hidden: special_name(&client.workspace.name),
-            pid: client.pid,
-            zoom: match client.fullscreen {
-                MAXIMIZED => Zoom::In,
-                _ => Zoom::Out,
-            },
-        });
-        Ok(placed.collect())
+        let clients = self.clients().await?.into_iter();
+        Ok(clients.map(Placed::from).collect())
     }
 
-    async fn focused(&self) -> Result<Option<String>> {
-        #[derive(Deserialize)]
-        struct Active {
-            class: Option<String>,
-        }
-
+    async fn focused(&self) -> Result<Option<Placed>> {
         let answer = self.request("j/activewindow").await?;
-        let active: Active = serde_json::from_str(&answer).context("reading the active window")?;
-        Ok(active.class)
+        active(&answer).context("reading the active window")
     }
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
@@ -482,8 +498,18 @@ fn close(address: &str) -> String {
     format!("hl.dsp.window.close({{ window = {} }})", window(address))
 }
 
+/// The window in `activewindow`'s answer, which is an empty object without one.
+fn active(answer: &str) -> serde_json::Result<Option<Placed>> {
+    let active: serde_json::Map<String, serde_json::Value> = serde_json::from_str(answer)?;
+    if active.is_empty() {
+        return Ok(None);
+    }
+    let client: Client = serde_json::from_value(active.into())?;
+    Ok(Some(client.into()))
+}
+
 fn move_silent(address: &str, workspace: &str) -> String {
-    let workspace = lua_string(&special(workspace));
+    let workspace = lua_string(workspace);
     format!(
         "hl.dsp.window.move({{ workspace = {workspace}, follow = false, window = {} }})",
         window(address)
@@ -599,6 +625,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_active_window_if_any() {
+        assert!(active("{}").unwrap().is_none());
+
+        let firefox = serde_json::json!({
+            "address": "0x55e6", "class": "firefox", "pid": 7, "monitor": 0, "at": [0, 0],
+            "size": [800, 600], "fullscreen": 0, "workspace": {"id": -98, "name": "special:rex-a"},
+        });
+        let window = active(&firefox.to_string()).unwrap().expect("a window");
+        assert_eq!(window.address, "0x55e6");
+        assert_eq!(window.hidden.as_deref(), Some("rex-a"));
+    }
+
+    #[test]
     fn parses_special_shown_and_hidden() {
         assert_eq!(
             parse("activespecial>>special:rexA,WAYLAND-1"),
@@ -667,7 +706,7 @@ mod tests {
             r#"hl.dsp.window.close({ window = "address:0x55e6" })"#
         );
         assert_eq!(
-            move_silent("0x55e6", "rex-a"),
+            move_silent("0x55e6", "special:rex-a"),
             r#"hl.dsp.window.move({ workspace = "special:rex-a", follow = false, window = "address:0x55e6" })"#
         );
     }
@@ -689,6 +728,9 @@ mod tests {
             transform: tc.draw(sampled_from(vec![0, 1])),
             reserved: [0.0, pixels(0, 60) as f64, 0.0, 0.0],
             focused: true,
+            regular: Regular {
+                address: "1".into(),
+            },
             special: WorkspaceRef { name: "".into() },
         };
         let rect = Rect {
@@ -705,7 +747,7 @@ mod tests {
         let monitor: Monitor = serde_json::from_value(serde_json::json!({
             "id": 1, "name": "DP-1", "x": 100, "y": 50, "width": 1000, "height": 600,
             "scale": 2.0, "transform": 1, "reserved": [0, 20, 0, 0], "focused": true,
-            "specialWorkspace": {"name": ""},
+            "activeWorkspace": {"address": "1"}, "specialWorkspace": {"name": ""},
         }))
         .unwrap();
 

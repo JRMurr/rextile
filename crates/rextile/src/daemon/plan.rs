@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{SHELF, Session, class_block, is_workspace, workspace};
+use crate::model::{SHELF, Session, class_block, is_workspace, same_tab, workspace};
 use crate::wm::{Manner, Placed};
 
 /// Whether every host's sessions have been read since the daemon started.
@@ -18,6 +18,8 @@ pub enum Known {
 pub struct World<'a> {
     pub sessions: &'a [Session],
     pub known: Known,
+    /// Workspaces of the tabs there were last time.
+    pub laid_out: &'a BTreeSet<String>,
     pub windows: &'a [Placed],
     /// Workspaces shown at least once, which therefore hold their blocks' windows.
     pub opened: &'a BTreeSet<String>,
@@ -30,8 +32,17 @@ pub struct World<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
     Spawn(Pane),
-    Close { address: String },
-    Move { address: String, workspace: String },
+    Close {
+        address: String,
+    },
+    Move {
+        address: String,
+        workspace: String,
+    },
+    /// Take another program's window out of a tab that is gone.
+    Release {
+        address: String,
+    },
 }
 
 /// A pane bridge window to open.
@@ -50,10 +61,12 @@ pub struct Pane {
 pub fn plan(world: &World) -> Vec<Action> {
     // Where each block's window belongs.
     let mut homes: BTreeMap<String, (&Session, String)> = BTreeMap::new();
+    let mut tabs = BTreeSet::new();
     let mut floating = BTreeSet::new();
     for session in world.sessions {
         for window in &session.windows {
             let home = workspace(&session.id, &window.id);
+            tabs.insert(home.clone());
             for block in window.drawn() {
                 homes.insert(block.clone(), (session, home.clone()));
             }
@@ -68,6 +81,7 @@ pub fn plan(world: &World) -> Vec<Action> {
     let mut seen = BTreeSet::new();
     for window in world.windows {
         let Some(block) = class_block(&window.class) else {
+            actions.extend(rescue(world, &tabs, window));
             continue;
         };
         let address = window.address.clone();
@@ -121,6 +135,26 @@ pub fn plan(world: &World) -> Vec<Action> {
         }));
     }
     actions
+}
+
+/// What to do with another program's window if its tab is gone, where the user couldn't reach it:
+/// it follows a tab that went to another session.
+fn rescue(world: &World, tabs: &BTreeSet<String>, window: &Placed) -> Option<Action> {
+    let tab = window.hidden.as_ref().filter(|w| is_workspace(w))?;
+    // Else it may be of a host that hasn't answered yet.
+    let gone = world.known == Known::All || world.laid_out.contains(tab);
+    if tabs.contains(tab) || !gone {
+        return None;
+    }
+
+    let address = window.address.clone();
+    Some(match tabs.iter().find(|other| same_tab(other, tab)) {
+        Some(moved) => Action::Move {
+            address,
+            workspace: moved.clone(),
+        },
+        None => Action::Release { address },
+    })
 }
 
 /// The workspaces that already hold one of our windows: shown before, such as by an earlier
@@ -215,6 +249,7 @@ mod tests {
         let mut actions = plan(&World {
             sessions,
             known,
+            laid_out: &BTreeSet::new(),
             windows: clients,
             opened: &opened,
             spawning: &spawning,
@@ -321,6 +356,52 @@ mod tests {
     }
 
     #[test]
+    fn another_program_s_window_leaves_a_tab_that_is_gone() {
+        let firefox = client("0xf", "firefox", Some(&ws(TAB_2)));
+        let released = [Action::Release {
+            address: "0xf".into(),
+        }];
+        let clients = [firefox];
+        let gone = [session(&[(TAB_1, &[1])])];
+        assert_eq!(run(&gone, &clients, &[], &[]), released);
+
+        let there = [session(&[(TAB_1, &[1]), (TAB_2, &[2])])];
+        assert_eq!(run(&there, &clients, &[], &[]), []);
+    }
+
+    /// Another host may never answer: a tab seen to go is gone all the same.
+    #[test]
+    fn a_tab_of_an_unread_host_isn_t_taken_for_gone() {
+        let clients = [client("0xf", "firefox", Some(&ws(TAB_2)))];
+        let sessions = [session(&[(TAB_1, &[1])])];
+        let planned = |laid_out: &[String]| {
+            plan(&World {
+                sessions: &sessions,
+                known: Known::Partly,
+                laid_out: &laid_out.iter().cloned().collect(),
+                windows: &clients,
+                opened: &BTreeSet::new(),
+                spawning: &BTreeSet::new(),
+                held: None,
+            })
+        };
+        assert_eq!(planned(&[]), []);
+        let release = Action::Release {
+            address: "0xf".into(),
+        };
+        assert_eq!(planned(&[ws(TAB_2)]), [release]);
+    }
+
+    #[test]
+    fn another_program_s_window_follows_its_tab_to_another_session() {
+        let mut other = session(&[(TAB_1, &[1])]);
+        other.id = "session:00000000-0000-0000-0000-00000000000b".into();
+        let clients = [client("0xf", "firefox", Some(&ws(TAB_1)))];
+        let home = workspace(&other.id, TAB_1);
+        assert_eq!(run(&[other], &clients, &[], &[]), [moved("0xf", &home)]);
+    }
+
+    #[test]
     fn closes_a_second_window_of_one_block() {
         let clients = [pane_window("0x1", 1, TAB_1), pane_window("0x2", 1, TAB_1)];
         let actions = run(&[session(&[(TAB_1, &[1])])], &clients, &[ws(TAB_1)], &[]);
@@ -376,6 +457,11 @@ mod tests {
         assert_eq!(adopted(&clients), BTreeSet::from([ws(TAB_1)]));
     }
 
+    /// The workspace of a tab that no session holds.
+    fn gone_tab() -> String {
+        ws("window:00000000-0000-0000-0000-000000000009")
+    }
+
     /// A random world: one session, its tabs splitting a pool of blocks, and windows for blocks
     /// in and out of it, on our workspaces and others.
     fn draw_world(tc: &hegel::TestCase) -> (Session, Vec<Placed>, Vec<String>, Vec<String>) {
@@ -399,6 +485,7 @@ mod tests {
             Some(ws(TAB_1)),
             Some(ws(TAB_2)),
             Some("rex-0-0".into()),
+            Some(gone_tab()),
             None,
         ];
         let count = tc.draw(gs::integers::<usize>().max_value(8));
@@ -448,13 +535,17 @@ mod tests {
                     let moved = clients.iter_mut().find(|c| c.address == address).unwrap();
                     moved.hidden = Some(workspace);
                 }
+                Action::Release { address } => {
+                    let released = clients.iter_mut().find(|c| c.address == address).unwrap();
+                    released.hidden = None;
+                }
             }
         }
 
         assert_eq!(run(&sessions, &clients, &opened, &spawning), []);
     }
 
-    /// Windows that are not ours are never touched, and nothing opens in an unopened workspace.
+    /// Windows that are not ours are only taken out of a tab that is gone, and nothing opens in an unopened workspace.
     #[hegel::test]
     fn touches_only_its_own_windows_and_opened_workspaces(tc: hegel::TestCase) {
         let (session, clients, opened, spawning) = draw_world(&tc);
@@ -465,6 +556,12 @@ mod tests {
                 Action::Spawn(pane) => (None, Some(pane.workspace)),
                 Action::Close { address } => (Some(address), None),
                 Action::Move { address, workspace } => (Some(address), Some(workspace)),
+                Action::Release { address } => {
+                    let window = clients.iter().find(|c| c.address == address).unwrap();
+                    assert_eq!(window.class, "firefox");
+                    assert_eq!(window.hidden, Some(gone_tab()));
+                    continue;
+                }
             };
             if let Some(address) = address {
                 let window = clients.iter().find(|c| c.address == address).unwrap();

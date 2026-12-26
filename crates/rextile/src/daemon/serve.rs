@@ -186,6 +186,8 @@ impl Daemon {
             Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
             Request::Back => self.back().await,
+            Request::Native => self.native().await,
+            Request::Send(send) => self.send(send).await,
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,
             Request::Float => self.toggle_float().await,
@@ -241,6 +243,11 @@ impl Daemon {
             return Ok(json!({"workspace": target, "shown": false}));
         }
 
+        self.show(target).await
+    }
+
+    /// Show a tab, by its workspace, with its windows.
+    pub(super) async fn show(&mut self, target: String) -> Result<Value> {
         // Before its windows open: Hyprland gives the focus back to the tab on screen when they
         // were started, which would show that one again.
         self.wm.show(&target).await?;
@@ -494,8 +501,8 @@ impl Daemon {
 
     /// The focused window's block, and the session holding it.
     pub(super) async fn focused_block(&self) -> Result<(String, String)> {
-        let class = self.wm.focused().await?.context("no focused window")?;
-        let block = class_block(&class).context("the focused window isn't a Rex pane")?;
+        let window = self.wm.focused().await?.context("no focused window")?;
+        let block = class_block(&window.class).context("the focused window isn't a Rex pane")?;
         let (session, _) = self
             .sessions
             .holding(&block)
@@ -522,7 +529,7 @@ impl Daemon {
 
     /// The workspace of the tab a target names: by its ID, or a session's active tab. Without a
     /// target, the last shown tab's.
-    fn target(&self, target: Option<&str>) -> Result<String> {
+    pub(super) fn target(&self, target: Option<&str>) -> Result<String> {
         let Some(target) = target else {
             return self.sessions.last_shown(self.last.get());
         };

@@ -543,6 +543,44 @@ pkgs.testers.runNixOSTest {
         wait_panes(before)
         rextile("show work")
 
+    with subtest("a window of another program goes into a tab and out, and outlives the tab"):
+        def native():
+            return windows().get("native")
+
+        new("guest")
+        guest = tab("guest")["workspace"]
+        rextile("show guest")
+        wait_panes(before + 1)
+        rextile("split down")
+        wait_panes(before + 2)
+        rextile("hide guest")
+        sway("exec foot --app-id native")
+        wait_for(lambda: native() == (MAIN, True), "the window", 30)
+
+        menu("guest", command="send")
+        assert native() == (guest, True), windows()
+        assert on_screen() == guest, visible()
+        # The panes keep their split beside it, also as Rex changes it.
+        [top, bottom] = blocks("guest")
+        rex_call("session.swap_blocks", {"session_id": session_id("guest"), "block_id": top, "other_block_id": bottom})
+        time.sleep(2)
+        assert blocks("guest") == [bottom, top], blocks("guest")
+        assert native()[0] == guest, windows()
+
+        menu("Out of this tab", command="send")
+        assert native() == (MAIN, True), windows()
+        assert on_screen() == MAIN, visible()
+
+        rextile("send guest")
+        assert native() == (guest, True), windows()
+        rextile("kill guest")
+        wait_panes(before)
+        wait_for(lambda: native()[0] == MAIN, "it to come back")
+        wait_for(lambda: on_screen() == MAIN, "the user's workspace")
+        sway("[app_id=native] kill")
+        wait_for(lambda: native() is None, "it to close")
+        rextile("show work")
+
     with subtest("a tab on another output is focused, hidden and shown there"):
         [here] = visible()
         rextile("hide work")

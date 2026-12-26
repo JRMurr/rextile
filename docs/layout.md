@@ -24,6 +24,15 @@ you drag, the other panes leave a gap where it would go, except for a swap betwe
 What the window manager's own keys do to a floating pane stays here until Rex moves it, and on sway
 what the mouse does too.
 
+## Windows of other programs
+
+`rextile send` puts the focused window in a tab, beside its panes, and takes it out again. Rex isn't
+told, so other Rex clients don't see it. If the tab goes to another session, the window goes along;
+if the tab closes, the window comes back to your own workspace.
+
+On Hyprland these windows share a column on the right, and an app started while a tab is shown opens
+there too. On sway they go where sway puts them, and your own keys move them.
+
 ## Hyprland
 
 A pane zoomed in Rex (`session.zoom_block`) is maximized here, and one you maximize is zoomed in

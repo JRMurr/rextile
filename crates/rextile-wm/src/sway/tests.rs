@@ -33,7 +33,7 @@ fn reads_windows_with_the_tab_they_sit_in() {
             ("firefox", None),
         ]
     );
-    assert_eq!(tree.focused().as_deref(), Some("dev.rextile.bc"));
+    assert_eq!(tree.focused().unwrap().class, "dev.rextile.bc");
 }
 
 /// An X11 window has a class instead of an app ID, and a workspace can have the focus.
@@ -50,7 +50,7 @@ fn reads_x11_and_floating_windows() {
     }))
     .unwrap();
     assert_eq!(placed(&tree.windows()), [("Steam", Some(SHOWN))]);
-    assert_eq!(tree.focused(), None);
+    assert!(tree.focused().is_none());
 }
 
 #[test]
@@ -179,7 +179,7 @@ async fn drives_sway() {
         tokio::time::timeout(PATIENCE, waiting).await.unwrap()
     };
 
-    assert_eq!(sway.focused().await.unwrap(), None);
+    assert!(sway.focused().await.unwrap().is_none());
     assert!(sway.windows().await.unwrap().is_empty());
     assert!(sway.shown_tabs().await.unwrap().is_empty());
 
@@ -195,7 +195,7 @@ async fn drives_sway() {
         .unwrap();
     until(&|e| matches!(e, Event::WindowOpened { class, .. } if class == PANE)).await;
     until(&|e| matches!(e, Event::WindowFocused { class } if class == PANE)).await;
-    assert_eq!(sway.focused().await.unwrap().as_deref(), Some(PANE));
+    assert_eq!(sway.focused().await.unwrap().unwrap().class, PANE);
     let windows = sway.windows().await.unwrap();
     assert_eq!(placed(&windows), [(PANE, Some(SHOWN))]);
 
@@ -372,7 +372,7 @@ async fn shows_tabs() {
         sway.popup(&foot(PROMPT_CLASS), PROMPT_CLASS).await.unwrap();
         let prompt = opened(PROMPT_CLASS).await;
         assert_eq!(prompt.hidden, None);
-        assert_eq!(sway.focused().await.unwrap().as_deref(), Some(PROMPT_CLASS));
+        assert_eq!(sway.focused().await.unwrap().unwrap().class, PROMPT_CLASS);
         let tree: serde_json::Value = sway.ask(Kind::GetTree, "").await.unwrap();
         assert!(floats(&tree, PROMPT_CLASS), "{tree}");
         sway.close(&prompt.address).await.unwrap();
@@ -657,7 +657,7 @@ fn lays_out_any_tree(tc: hegel::TestCase) {
         let workspace = screen.workspace(TAB).expect("the tab's workspace");
         let held = Held::of(workspace, &tree).expect("the panes");
         assert!(held.matches(&tree), "{workspace:?}");
-        assert_eq!(screen.focused(), focused);
+        assert_eq!(screen.focused().map(|w| w.class), focused);
         if closing {
             return;
         }
@@ -839,7 +839,8 @@ async fn seen(
     let windows = wm.windows().await.unwrap().into_iter();
     let windows = windows.map(|w| (w.class, w.hidden)).collect();
     let shown = wm.shown_tabs().await.unwrap();
-    (windows, shown, wm.focused().await.unwrap())
+    let focused = wm.focused().await.unwrap();
+    (windows, shown, focused.map(|w| w.class))
 }
 
 /// The daemon's tests rely on the fake: windows, tabs and the focus end up in it as in sway.
@@ -874,11 +875,14 @@ fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
         for _ in 0..tc.draw(integers::<usize>().min_value(4).max_value(STEPS)) {
             let what = [
                 "spawn", "spawn", "show", "show", "hide", "move", "close", "focus", "take out",
+                "release",
             ];
             let what = tc.draw(sampled_from(what.to_vec()));
             let tab = tc.draw(sampled_from(TABS.to_vec()));
             let open = fake.open();
-            if open.is_empty() && matches!(what, "move" | "close" | "focus" | "take out") {
+            if open.is_empty()
+                && matches!(what, "move" | "close" | "focus" | "take out" | "release")
+            {
                 continue;
             }
             // Sway then focuses a pane in it. The fake doesn't, for the daemon not to count on it.
@@ -925,6 +929,7 @@ fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
                     "hide" => wm.hide(tab).await.unwrap(),
                     "move" => wm.move_to(address, tab).await.unwrap(),
                     "close" => wm.close(address).await.unwrap(),
+                    "release" => wm.release(address).await.unwrap(),
                     // The daemon does so on screen only.
                     _ => {
                         let home = window.as_ref().and_then(|w| w.hidden.clone());

@@ -169,11 +169,11 @@ in
         """Whether each host is connected, by label."""
         return {h["label"]: h["connected"] for h in listing()["hosts"]}
 
-    def menu(*picks, flags=""):
-        """Runs the menu, whose picker picks each line of `picks` in turn."""
+    def menu(*picks, flags="", command="menu"):
+        """Runs the menu, or another command that picks, whose picker picks each line of `picks` in turn."""
         lines = " ".join(f"'{p}'" for p in picks)
         machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks; : > /tmp/menu-entries\"")
-        rextile(f"{flags} menu")
+        rextile(f"{flags} {command}")
 
     def wait_for(check, what, timeout=10):
         deadline = time.monotonic() + timeout * PATIENCE

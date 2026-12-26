@@ -447,3 +447,64 @@ fn restores_a_minimized_pane() {
     let (args, _) = walk_with(&state, &[], answers);
     assert_eq!(args, argv(&["show", "layer:1"]));
 }
+
+fn native(tab: Option<&str>, last: Option<&str>) -> Native {
+    Native {
+        window: "0xf".into(),
+        tab: tab.map(str::to_string),
+        last: last.map(str::to_string),
+    }
+}
+
+fn send_from(native: &Native, answer: Answer) -> (Option<Place>, Vec<String>) {
+    let (listing, _) = served(&state(sessions()), &[]);
+    let mut script = Script::new(vec![answer]);
+    let place = destination(&listing, native, &mut script);
+    (place, script.prompts.remove(0).1)
+}
+
+#[test]
+fn a_window_can_go_to_any_tab_the_last_shown_first() {
+    let (place, entries) = send_from(&native(None, Some("window:3")), containing("editor"));
+    assert_eq!(place, Some(Place::Tab("window:1".into())));
+    assert_eq!(
+        entries,
+        ["  play @ attic · main", "  work · editor", "● work · logs"]
+    );
+    let (place, _) = send_from(&native(None, None), dismissed());
+    assert_eq!(place, None);
+}
+
+#[test]
+fn a_window_in_a_tab_can_leave_it_or_go_to_another() {
+    let there = native(Some("window:2"), Some("window:2"));
+    let (place, entries) = send_from(&there, containing(OUT));
+    assert_eq!(place, Some(Place::Out));
+    assert_eq!(entries, [OUT, "  work · editor", "  play @ attic · main"]);
+}
+
+/// Every tab can be picked, whatever sessions and tabs are called.
+#[hegel::test]
+fn each_tab_has_a_line_of_its_own(tc: hegel::TestCase) {
+    let names = ["work", "work · logs", "logs", "Out of this tab"];
+    let name =
+        |tc: &hegel::TestCase| names[tc.draw(integers::<usize>().max_value(names.len() - 1))];
+    let tabs = tc.draw(integers::<usize>().min_value(1).max_value(6));
+    let ids: Vec<String> = (0..tabs).map(|n| format!("window:{n}")).collect();
+    let sessions = ids
+        .iter()
+        .map(|id| session(name(&tc), None, vec![tab(id, name(&tc), vec![])]))
+        .collect();
+    let (listing, _) = served(&state(sessions), &[]);
+
+    let picked: std::collections::BTreeSet<String> = (0..tabs)
+        .map(|n| {
+            let nth: Answer = Box::new(move |entries| entries.get(n).cloned());
+            match destination(&listing, &native(None, None), &mut Script::new(vec![nth])) {
+                Some(Place::Tab(tab)) => tab,
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(picked, ids.into_iter().collect());
+}

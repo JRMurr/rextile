@@ -60,6 +60,10 @@ pub enum Request {
     Split(Side),
     /// The focused window to its block's tab, shown.
     Back,
+    /// The focused window of another program: a [`Native`].
+    Native,
+    /// Move a window of another program into a tab, or out of it.
+    Send(SendWindow),
     /// Close the focused window's block.
     Close,
     /// Bring back the block closed last.
@@ -74,6 +78,34 @@ pub enum Request {
     Restore,
     /// A pane's window has another size, which its window manager doesn't tell.
     Resized,
+}
+
+/// A window of another program than rextile.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub struct Native {
+    /// Its address, as the window manager has it.
+    pub window: String,
+    /// The tab it is in, if any.
+    pub tab: Option<String>,
+    /// The tab shown last, if it is still there.
+    pub last: Option<String>,
+}
+
+/// Where to move a window of another program.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub struct SendWindow {
+    /// Its address.
+    pub window: String,
+    pub to: Place,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// A tab by ID, or a session's active one.
+    Tab(String),
+    /// The user's workspace behind the tab it is in.
+    Out,
 }
 
 /// A session to create.

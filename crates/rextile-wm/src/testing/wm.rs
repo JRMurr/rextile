@@ -372,15 +372,25 @@ impl FakeWm {
         window.hidden.clone()
     }
 
-    /// The user focuses a window, or none.
+    /// The user focuses a window, or none. One of another program opens for it, in no tab.
     pub fn focus(&self, class: Option<&str>) {
         let mut state = self.state();
+        if let Some(class) = class.filter(|class| state.windows.iter().all(|w| w.class != *class)) {
+            state.opened += 1;
+            let address = state.opened.to_string();
+            state.windows.push(Placed {
+                address,
+                class: class.into(),
+                hidden: None,
+                pid: NOBODY,
+                zoom: Zoom::Out,
+            });
+        }
         let mut windows = state.windows.iter();
         let window = windows.find(|w| Some(w.class.as_str()) == class);
         match window.map(|w| w.address.clone()) {
             Some(address) => state.focus(Some(&address)),
-            // Such as one of another program.
-            None => state.focused = class.map(str::to_string),
+            None => state.focused = None,
         }
     }
 
@@ -568,6 +578,22 @@ impl Wm for FakeWm {
         Ok(())
     }
 
+    async fn release(&self, address: &str) -> Result<()> {
+        let mut state = self.state();
+        let window = state.window(address)?;
+        if window.hidden.take().is_none() {
+            return Ok(());
+        }
+        let class = window.class.clone();
+        if state.focused == Some(class) && state.shown.is_some() {
+            state.refocus();
+        }
+        state.tell(Event::WindowMoved {
+            address: address.into(),
+        });
+        Ok(())
+    }
+
     async fn close(&self, address: &str) -> Result<()> {
         let mut state = self.state();
         if state.frozen.contains(address) {
@@ -587,8 +613,12 @@ impl Wm for FakeWm {
         Ok(self.state().windows.clone())
     }
 
-    async fn focused(&self) -> Result<Option<String>> {
-        Ok(self.state().focused.clone())
+    async fn focused(&self) -> Result<Option<Placed>> {
+        let state = self.state();
+        let mut windows = state.windows.iter();
+        Ok(windows
+            .find(|w| Some(&w.class) == state.focused.as_ref())
+            .cloned())
     }
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {

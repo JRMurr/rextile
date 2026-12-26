@@ -75,7 +75,7 @@ impl Daemon {
             .wm
             .focused()
             .await?
-            .and_then(|class| class_block(&class));
+            .and_then(|window| class_block(&window.class));
         Ok(focused.is_some_and(|block| self.within(tab, &block).is_some()))
     }
 

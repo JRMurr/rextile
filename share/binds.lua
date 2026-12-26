@@ -34,6 +34,11 @@ function M.back()
     return hl.dsp.exec_cmd(M.bin .. " back")
 end
 
+-- Pick a tab to send the focused window of another program to, or take it out of one.
+function M.send()
+    return hl.dsp.exec_cmd(M.bin .. " send")
+end
+
 -- Bring back the pane closed last.
 function M.undo_close()
     return hl.dsp.exec_cmd(M.bin .. " undo-close")

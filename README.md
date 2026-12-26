@@ -123,6 +123,7 @@ hl.bind("SUPER + SHIFT + RETURN", rex.either(rex.split("down"), hl.dsp.exec_cmd(
 hl.bind("SUPER + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
 hl.bind("SUPER + SHIFT + B", rex.back())
 hl.bind("SUPER + SHIFT + Z", rex.undo_close())
+hl.bind("SUPER + T", rex.send())
 hl.bind("SUPER + F", rex.either(rex.float(), hl.dsp.window.float({ action = "toggle" })))
 hl.bind("SUPER + Z", rex.either(rex.zoom(), hl.dsp.window.fullscreen({ mode = "maximized" })))
 hl.bind("SUPER + M", rex.minimize())
@@ -153,6 +154,7 @@ bindsym $mod+Shift+Return exec rex-or split down -- exec foot
 bindsym $mod+Shift+q exec rex-or close -- kill
 bindsym $mod+Shift+b exec rextile back
 bindsym $mod+Shift+z exec rextile undo-close
+bindsym $mod+t exec rextile send
 bindsym $mod+f exec rex-or float -- floating toggle
 bindsym $mod+m exec rextile minimize
 bindsym $mod+Shift+m exec rextile restore
@@ -169,7 +171,9 @@ With the bindings above:
 3. `SUPER + grave` hides the tab. Press it again to bring it back.
 4. `SUPER + SHIFT + Q` closes a pane. `SUPER + SHIFT + Z` brings it back, for up to 5 minutes.
 5. Move a pane to another workspace with your usual key. `SUPER + SHIFT + B` returns it to its tab.
-6. `SUPER + R` lists your sessions and tabs. It uses rofi unless you set another `menu`.
+6. `SUPER + T` on another program's window, such as a file manager, picks a tab to put it in. The same
+   key takes it out again.
+7. `SUPER + R` lists your sessions and tabs. It uses rofi unless you set another `menu`.
 
 If you already have Rex sessions, `rextile ls` lists them and `rextile show <session>` opens one.
 
@@ -203,6 +207,7 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
+| `rextile send [target]` | Moves the focused window of another program into a tab, and shows it there; without a target, picks the tab in rofi, or takes the window back out |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile float` | Floats the focused pane over its tab, or puts it back in the layout |
 | `rextile zoom` | Has the focused pane fill its tab, or puts it back; on Hyprland only |

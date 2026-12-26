@@ -981,6 +981,44 @@ pkgs.testers.runNixOSTest {
           wait_panes(1)
           assert shown_special() == "special:" + made["workspace"], shown_special()
 
+      with subtest("a window of another program goes into a tab and out, and outlives the tab"):
+          def native():
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              return next((c for c in clients if c["class"] == "native"), None)
+
+          def on_screen(window):
+              """Whether its workspace shows, and it has the focus."""
+              return focused_class() == "native" and shown_special() in ("", window["workspace"]["name"])
+
+          home = "special:" + tab("made-by-menu")["workspace"]
+          rextile("hide made-by-menu")
+          machine.succeed("as-user systemd-run --user --unit=native -E WAYLAND_DISPLAY ${pkgs.foot}/bin/foot --app-id native")
+          wait_for(lambda: focused_class() == "native", "the window", 30)
+          regular = native()["workspace"]["name"]
+
+          menu("made-by-menu", command="send")
+          assert native()["workspace"]["name"] == home, native()
+          assert shown_special() == home, shown_special()
+          wait_for(lambda: on_screen(native()), "it to have the focus")
+          # Beside the pane, not over it.
+          pane = next(c for c in json.loads(machine.succeed("as-user hyprctl clients -j")) if c["class"].startswith("dev.rextile.b"))
+          assert native()["at"][0] >= pane["at"][0] + pane["size"][0], (native(), pane)
+
+          menu("Out of this tab", command="send")
+          assert native()["workspace"]["name"] == regular, native()
+          wait_for(lambda: on_screen(native()), "it to have the focus outside")
+
+          rextile("send made-by-menu")
+          assert native()["workspace"]["name"] == home, native()
+          rextile(f"close-tab {tab('made-by-menu')['window_id']}")
+          wait_for(lambda: native()["workspace"]["name"] == regular, "it to come back")
+          machine.succeed("as-user systemctl --user stop native")
+          wait_for(lambda: native() is None, "it to close")
+          machine.execute("as-user rextile kill made-by-menu")
+          wait_panes(0)
+          menu("New session", "made-by-menu")
+          wait_panes(1)
+
       with subtest("the menu kills a session after asking"):
           menu("Kill", "made-by-menu", "No")
           assert "made-by-menu" in rextile("ls")

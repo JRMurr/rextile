@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::actions::{Action, Input};
 use crate::config::Config;
-use rextile_pane::ipc::{self, Request};
+use rextile_pane::ipc::{self, Native, Place, Request, SendWindow};
 
 /// The picker reads the prompt from this variable.
 const PROMPT_VAR: &str = "REXTILE_PROMPT";
@@ -31,6 +31,8 @@ const BETWEEN: &str = " · ";
 /// Picking a session or tab toggles it, rather than the catalog's `show`.
 const TOGGLE: &str = "toggle";
 const SHOW: &str = "show";
+const SEND: &str = "send window to";
+const OUT: &str = "← Out of this tab";
 const YES: &str = "Yes";
 const NO: &str = "No";
 /// Marks the shown tab, and a session with a shown tab.
@@ -140,6 +142,60 @@ pub async fn run(picker: &mut impl Pick) -> Result<()> {
         return failed(picker, &String::from_utf8_lossy(&output.stderr));
     }
     Ok(())
+}
+
+/// Pick where the focused window of another program goes, and move it there.
+pub async fn send(picker: &mut impl Pick) -> Result<()> {
+    // First: the picker may take the focus.
+    let native: Native = match fetch(&Request::Native, LIST_TIMEOUT).await {
+        Ok(native) => native,
+        Err(err) => return failed(picker, &format!("{err:#}")),
+    };
+    let listing: Listing = match fetch(&Request::Ls, LIST_TIMEOUT).await {
+        Ok(listing) => listing,
+        Err(err) => return failed(picker, &format!("{err:#}")),
+    };
+
+    let Some(to) = destination(&listing, &native, picker) else {
+        return Ok(());
+    };
+    let window = native.window;
+    if let Err(err) = ipc::send(&Request::Send(SendWindow { window, to })).await {
+        return failed(picker, &format!("{err:#}"));
+    }
+    Ok(())
+}
+
+/// Out of the window's tab first, or else the tab shown last.
+fn destination(listing: &Listing, native: &Native, picker: &mut impl Pick) -> Option<Place> {
+    let sessions = listing.sessions.iter();
+    let mut tabs: Vec<(&ListedSession, &ListedWindow)> = sessions
+        .flat_map(|session| session.windows.iter().map(move |tab| (session, tab)))
+        .filter(|(_, tab)| native.tab.as_ref() != Some(&tab.window_id))
+        .collect();
+    tabs.sort_by_key(|(_, tab)| native.last.as_ref() != Some(&tab.window_id));
+
+    let mut lines: Vec<(String, &ListedWindow)> = Vec::new();
+    for (session, tab) in tabs {
+        let line = format!(
+            "{} {}{BETWEEN}{}",
+            mark(tab.shown),
+            session_name(session),
+            tab.name
+        );
+        let line = unique(|l| lines.iter().any(|(taken, _)| taken == l), line);
+        lines.push((line, tab));
+    }
+
+    let out = native.tab.iter().map(|_| OUT.to_string());
+    let entries: Vec<String> = out
+        .chain(lines.iter().map(|(line, _)| line.clone()))
+        .collect();
+    let picked = picker.pick(SEND, &entries)?;
+    if native.tab.is_some() && picked == OUT {
+        return Some(Place::Out);
+    }
+    find(&lines, &picked).map(|tab| Place::Tab(tab.window_id.clone()))
 }
 
 async fn fetch<T: DeserializeOwned>(request: &Request, timeout: Duration) -> Result<T> {

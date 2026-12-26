@@ -453,6 +453,12 @@ pub fn is_workspace(name: &str) -> bool {
     is_tail(session) && is_tail(window)
 }
 
+/// Whether two workspaces are of one tab, which another session may hold by now.
+pub fn same_tab(one: &str, other: &str) -> bool {
+    let tab = |name: &str| name.rsplit_once('-').map(|(_, tab)| tab.to_string());
+    tab(one) == tab(other)
+}
+
 fn tail(id: &str) -> &str {
     &id[id.len().saturating_sub(ID_TAIL)..]
 }

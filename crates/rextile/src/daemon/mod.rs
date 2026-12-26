@@ -17,6 +17,7 @@ mod prompts;
 mod reader;
 #[cfg(test)]
 pub mod rig;
+mod send;
 mod serve;
 mod sessions;
 mod state;
@@ -572,8 +573,10 @@ impl Daemon {
         } else {
             Known::Partly
         };
+        let laid_out = self.pushed.keys().cloned().collect();
         let actions = plan(&World {
             sessions: &sessions,
+            laid_out: &laid_out,
             known,
             windows: &self.windows,
             opened: &self.opened,
@@ -700,6 +703,7 @@ impl Daemon {
                 Step::Kill => self.kill_frozen(&address)?,
             },
             Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
+            Action::Release { address } => self.wm.release(&address).await?,
         }
         Ok(())
     }
