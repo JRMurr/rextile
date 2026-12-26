@@ -9,6 +9,7 @@ use std::time::Duration;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
+use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use rex_fake::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
@@ -33,9 +34,14 @@ fn answer(method: &str, _payload: &Value) -> Answer {
     }
 }
 
-/// A pane on a new terminal, whose other end is given too. It can't reach the session these
-/// tests run in: not its window manager, nor its daemon.
+/// A pane on a new terminal, whose other end is given too.
 fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
+    sized_pane(dir, endpoint, (80, 24))
+}
+
+/// The same, on a terminal of this many columns and rows. It can't reach the session these
+/// tests run in: not its window manager, nor its daemon.
+fn sized_pane(dir: &Path, endpoint: &str, (columns, rows): (u16, u16)) -> (Child, std::fs::File) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use rustix::termios::{Winsize, tcsetwinsize};
 
@@ -43,8 +49,8 @@ fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
     grantpt(&screen).unwrap();
     unlockpt(&screen).unwrap();
     let size = Winsize {
-        ws_row: 24,
-        ws_col: 80,
+        ws_row: rows,
+        ws_col: columns,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -128,7 +134,16 @@ async fn a_pane_without_its_terminal_stops_on_terminate() {
 }
 
 /// Until the pane has written `text`; gives all it wrote.
-async fn shows(mut screen: std::fs::File, text: &'static str) -> String {
+async fn shows(screen: std::fs::File, text: &'static str) -> String {
+    shows_telling(screen, text, |_| {}).await
+}
+
+/// The same; `tell` hears all that was shown, each time there is more.
+async fn shows_telling(
+    mut screen: std::fs::File,
+    text: &'static str,
+    tell: impl Fn(&str) + Send + 'static,
+) -> String {
     let read = tokio::task::spawn_blocking(move || {
         use std::io::Read;
 
@@ -139,6 +154,7 @@ async fn shows(mut screen: std::fs::File, text: &'static str) -> String {
             let read = screen.read(&mut buffer).unwrap_or(0);
             shown.extend_from_slice(&buffer[..read]);
             let said = String::from_utf8_lossy(&shown).into_owned();
+            tell(&said);
             if said.contains(text) || read == 0 {
                 return said;
             }
@@ -164,19 +180,48 @@ async fn a_pane_given_a_damaged_snapshot_says_so_and_fails() {
 /// The stream drops, and the first try to resume it fails: only the program's output is seen.
 #[tokio::test]
 async fn reconnecting_writes_nothing_over_the_program() {
+    const PAINTED: &str = "output before the drop";
     const RESUMED: &str = "output after the drop";
 
     let dir = scratch("reconnect-quietly");
-    let endpoint = fake_rex_streaming(&dir, answer, |nth| match nth {
-        0 => Play::Cut(SHELL.to_vec()),
+    // Before its snapshot was painted, a pane asks for another in place of resuming.
+    let painted = Arc::new(Notify::new());
+    let cut = painted.clone();
+    let endpoint = fake_rex_streaming(&dir, answer, move |nth| match nth {
+        0 => Play::CutOn([SHELL, PAINTED.as_bytes()].concat(), cut.clone()),
         1 => Play::HangUp,
         _ => Play::Hold(RESUMED.into()),
     });
     let (_child, screen) = pane(&dir, &endpoint);
 
-    let shown = shows(screen, RESUMED).await;
+    let tell = move |said: &str| {
+        if said.contains(PAINTED) {
+            painted.notify_one();
+        }
+    };
+    let shown = shows_telling(screen, RESUMED, tell).await;
     assert!(shown.contains(RESUMED), "{shown:?}");
     assert!(!shown.contains("rextile:"), "{shown:?}");
+}
+
+/// Rex takes no such size. Some terminals have none, such as `script`'s without one of its own.
+#[tokio::test]
+async fn a_terminal_without_a_size_shows_its_pane() {
+    const SHOWN: &str = "the program's output";
+
+    let dir = scratch("no-size");
+    let sized = |method: &str, payload: &Value| match payload.to_string().contains(r#""columns":0"#)
+    {
+        true => Answer::Refuse("invalid_request"),
+        false => answer(method, payload),
+    };
+    let endpoint = fake_rex_streaming(&dir, sized, |_| {
+        Play::Hold([SHELL, SHOWN.as_bytes()].concat())
+    });
+    let (_child, screen) = sized_pane(&dir, &endpoint, (0, 0));
+
+    let shown = shows(screen, SHOWN).await;
+    assert!(shown.contains(SHOWN), "{shown:?}");
 }
 
 /// A view of the destination, whose tab shows `block`.

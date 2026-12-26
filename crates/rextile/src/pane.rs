@@ -386,6 +386,10 @@ async fn claim(control: &Control, block: &Block) -> Result<()> {
         .await?;
 
     let (columns, rows) = tty::size()?;
+    // Not known, and Rex takes no such size.
+    if columns == 0 || rows == 0 {
+        return Ok(());
+    }
     control
         .terminal::<Value>(block, "resize", json!({"columns": columns, "rows": rows}))
         .await?;

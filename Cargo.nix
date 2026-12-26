@@ -27684,6 +27684,7 @@ let
               "io-util"
               "net"
               "rt"
+              "sync"
               "time"
             ];
           }

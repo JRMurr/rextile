@@ -11,6 +11,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -57,6 +58,8 @@ pub enum Play {
     Hold(Vec<u8>),
     /// Accept the stream, send these bytes, and drop the connection.
     Cut(Vec<u8>),
+    /// The same, but drop it only once told to.
+    CutOn(Vec<u8>, Arc<Notify>),
     /// Accept the stream, send these bytes, and close it as the block's own end does.
     Close(Vec<u8>),
     /// Take an uploaded file, and close as Rex does with this code.
@@ -170,9 +173,14 @@ async fn connection(
 
 async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
     let mut closing = None;
+    let mut cut = None;
     let (bytes, held) = match play {
         Play::Hold(bytes) => (bytes, true),
         Play::Cut(bytes) => (bytes, false),
+        Play::CutOn(bytes, told) => {
+            cut = Some(told);
+            (bytes, false)
+        }
         Play::Close(bytes) => {
             closing = Some(CloseFrame {
                 code: BLOCK_CLOSED.into(),
@@ -190,6 +198,9 @@ async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
     }
     if closing.is_some() && websocket.send(Message::Close(closing)).await.is_err() {
         return;
+    }
+    if let Some(cut) = cut {
+        cut.notified().await;
     }
     // Reading also answers pings.
     while held && matches!(websocket.next().await, Some(Ok(_))) {}
