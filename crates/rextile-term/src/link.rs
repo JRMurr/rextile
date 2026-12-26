@@ -10,9 +10,10 @@ use anyhow::{Context, Result, bail, ensure};
 use rex_client::{
     Server,
     control::{Block, Control, Refusal, Role},
-    data::{self, Next, Resume, Stream},
+    data,
     event::Event,
     link::{Signal, link},
+    steady::{Next, Rex, Steady},
 };
 use rextile_pane::{
     call::Call,
@@ -26,13 +27,8 @@ use rextile_vt::{
 };
 use rextile_wm::{model::Labels, wm};
 use serde_json::{Value, json};
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    time::{Instant, sleep_until},
-};
+use tokio::sync::{mpsc, oneshot, watch};
 
-const FIRST_RETRY: Duration = Duration::from_millis(100);
-const LONGEST_RETRY: Duration = Duration::from_secs(5);
 /// Most updates held for the window. A program that writes faster than it draws waits.
 pub const HELD: usize = 64;
 /// Rex's limit for a file it pastes.
@@ -149,10 +145,7 @@ pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
         looks,
         control,
         updates,
-        stream: None,
-        resume: None,
-        retry_at: Instant::now(),
-        delay: FIRST_RETRY,
+        stream: Steady::default(),
     };
     tokio::spawn(link.run());
     Ends {
@@ -469,11 +462,7 @@ struct Link {
     /// The connection to Rex; `None` while it is away.
     control: watch::Sender<Option<Control>>,
     updates: mpsc::Sender<Update>,
-    stream: Option<Stream>,
-    /// Where the dropped stream picks up; `None` when a new one is needed.
-    resume: Option<Resume>,
-    retry_at: Instant,
-    delay: Duration,
+    stream: Steady,
 }
 
 impl Link {
@@ -486,31 +475,25 @@ impl Link {
         let mut signals = link(self.server.clone(), Role::Other);
         let updates = self.updates.clone();
         loop {
-            let wants_stream = self.stream.is_none() && self.control.borrow().is_some();
+            let rex = match *self.control.borrow() {
+                Some(_) => Rex::Up,
+                None => Rex::Away,
+            };
             tokio::select! {
                 signal = signals.recv() => match signal {
                     Some(signal) => self.signal(signal).await?,
                     None => return Ok(()),
                 },
-                next = read(&mut self.stream) => match next {
+                next = self.stream.next(rex) => match next {
                     Next::Bytes(bytes) => self.tell(Update::Bytes(bytes)).await?,
                     Next::BlockClosed => self.moved_on().await?,
-                    Next::Ended => self.lose(None).await?,
-                    Next::Lost => {
-                        let resume = self.stream.as_ref().map(Stream::resume_point);
-                        self.lose(resume).await?;
-                    }
-                },
-                () = sleep_until(self.retry_at), if wants_stream => match self.open().await {
-                    Ok(()) => {
-                        self.delay = FIRST_RETRY;
-                        self.tell(Update::Live(true)).await?;
-                    }
-                    Err(err) if err.is::<Refusal>() => self.moved_on().await?,
-                    Err(_) => {
-                        self.retry_at = Instant::now() + self.delay;
-                        self.delay = (self.delay * 2).min(LONGEST_RETRY);
-                    }
+                    Next::Dropped => self.tell(Update::Live(false)).await?,
+                    Next::Due => match self.open().await {
+                        Ok(()) => self.tell(Update::Live(true)).await?,
+                        Err(err) if err.is::<Refusal>() => self.moved_on().await?,
+                        // Due again later.
+                        Err(_) => {}
+                    },
                 },
                 () = updates.closed() => return Err(Dropped),
             }
@@ -535,7 +518,8 @@ impl Link {
         // If it fails, the block is claimed again once the window resizes or gains focus.
         let _ = self.attach(&control).await;
         self.describe(&control).await?;
-        self.lose(None).await
+        self.stream.restart();
+        self.tell(Update::Live(false)).await
     }
 
     async fn tell(&self, update: Update) -> Result<(), Dropped> {
@@ -550,9 +534,8 @@ impl Link {
                 // First, as what is typed until then is dropped.
                 self.control.send_replace(Some(control.clone()));
                 self.describe(&control).await?;
-                self.retry_at = Instant::now();
-                self.delay = FIRST_RETRY;
-                if self.stream.is_some() {
+                self.stream.hurry();
+                if self.stream.is_open() {
                     self.tell(Update::Live(true)).await?;
                 }
             }
@@ -606,38 +589,20 @@ impl Link {
         Ok(())
     }
 
-    async fn lose(&mut self, resume: Option<Resume>) -> Result<(), Dropped> {
-        self.stream = None;
-        self.resume = resume;
-        self.retry_at = Instant::now();
-        self.tell(Update::Live(false)).await
-    }
-
     /// Resume the dropped stream, or start a new one.
     async fn open(&mut self) -> Result<()> {
-        if let Some(resume) = self.resume.take() {
-            match Stream::resume(&self.server, resume).await {
-                Ok(Ok(stream)) => {
-                    self.stream = Some(stream);
-                    return Ok(());
-                }
-                // Rex no longer has it, as after a restart: start anew.
-                Ok(Err(_refused)) => {}
-                Err(err) => {
-                    self.resume = Some(resume);
-                    return Err(err);
-                }
-            }
-        }
-
         let Some(control) = self.control.borrow().clone() else {
             bail!("Rex is away");
         };
-        let stream = Stream::open(&self.server, &control, &self.block).await?;
-        let nonce = stream.nonce;
-        self.stream = Some(stream);
-        // If the window is gone, the loop finds out.
-        let _ = self.tell(Update::Started { nonce }).await;
+        let nonce = async |stream: &mut data::Stream| Ok(stream.nonce);
+        let opened = self
+            .stream
+            .open(&self.server, &control, &self.block, nonce)
+            .await?;
+        if let Some(nonce) = opened {
+            // If the window is gone, the loop finds out.
+            let _ = self.tell(Update::Started { nonce }).await;
+        }
         Ok(())
     }
 }
@@ -650,14 +615,6 @@ async fn open(call: Call, control: Control, block: String) {
     };
     let opened = opened.await;
     call.reply(&control, opened).await;
-}
-
-/// The stream's next message; never, without a stream.
-async fn read(stream: &mut Option<Stream>) -> Next {
-    match stream {
-        Some(stream) => stream.next().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]

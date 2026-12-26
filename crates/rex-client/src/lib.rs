@@ -8,6 +8,7 @@ pub mod event;
 pub mod link;
 pub mod prompt;
 mod ssh;
+pub mod steady;
 pub mod transport;
 pub mod wire;
 

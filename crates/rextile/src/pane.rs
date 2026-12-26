@@ -11,9 +11,10 @@ use rex_client::{
     Server,
     apc::{Piece, Splitter},
     control::{Block, Control, Lost, Refusal, Role, unless_lost},
-    data::{Next, Resume, Stream},
+    data::{self, Stream},
     event::Event as RexEvent,
     link::{Signal, Signals, link},
+    steady::{Next, Rex, Steady},
 };
 use rextile_pane::{
     call::Call,
@@ -48,9 +49,6 @@ const STDIN_BUFFER: usize = 4096;
 /// How long the pane shows why it ends before its window closes. The daemon opens another then.
 const READING_TIME: Duration = Duration::from_secs(5);
 
-const FIRST_RETRY: Duration = Duration::from_millis(100);
-const LONGEST_RETRY: Duration = Duration::from_secs(5);
-
 /// How long a window's size must stay before the daemon is told of it: a border being dragged
 /// changes it many times.
 const STILL: Duration = Duration::from_millis(100);
@@ -78,13 +76,10 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
         moved,
         out: tokio::io::stdout(),
         control,
-        stream: None,
-        resume: None,
+        stream: Steady::default(),
         splitter: Splitter::new(0),
         filter: Filter::default(),
         title: Title::default(),
-        retry_at: Instant::now(),
-        delay: FIRST_RETRY,
     };
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -116,16 +111,19 @@ async fn bridge(
     let mut tell_at = None;
 
     loop {
+        let rex = match pane.rex() {
+            Ok(_) => Rex::Up,
+            Err(_) => Rex::Away,
+        };
         tokio::select! {
             signal = signals.recv() => {
                 pane.signal(signal.context("the Rex link stopped")?).await?;
             }
-            next = read(&mut pane.stream) => {
+            next = pane.stream.next(rex) => {
                 if let Some(end) = pane.next(next).await? {
                     return Ok(end);
                 }
             }
-            _ = sleep_until(pane.retry_at), if pane.wants_stream() => pane.reopen().await?,
             ended = &mut input => {
                 ended.context("input task")??;
                 return Ok(End::StdinClosed);
@@ -157,25 +155,16 @@ struct Pane {
     out: Stdout,
     /// The connection to Rex; `None` while it is away. Shared with the input task.
     control: watch::Sender<Option<Control>>,
-    stream: Option<Stream>,
-    /// Where the dropped stream picks up; `None` when a new one is needed.
-    resume: Option<Resume>,
+    stream: Steady,
     splitter: Splitter,
     filter: Filter,
     title: Title,
     drags: Drags,
-    /// When to try for a stream next.
-    retry_at: Instant,
-    delay: Duration,
 }
 
 impl Pane {
     fn rex(&self) -> Result<Control> {
         Ok(self.control.borrow().clone().ok_or(Lost)?)
-    }
-
-    fn wants_stream(&self) -> bool {
-        self.stream.is_none() && self.control.borrow().is_some()
     }
 
     async fn signal(&mut self, signal: Signal) -> Result<()> {
@@ -184,8 +173,7 @@ impl Pane {
                 unless_lost(self.attach(&control).await)?;
                 // Only now: Rex refuses what is typed before the session is attached.
                 self.control.send_replace(Some(control));
-                self.retry_at = Instant::now();
-                self.delay = FIRST_RETRY;
+                self.stream.hurry();
             }
             Signal::Down => {
                 self.control.send_replace(None);
@@ -278,12 +266,12 @@ impl Pane {
                 return Ok(None);
             }
             Next::BlockClosed if !self.follow().await => return Ok(Some(End::BlockClosed)),
-            Next::BlockClosed => self.resume = None,
-            Next::Ended => self.resume = None,
-            Next::Lost => self.resume = self.stream.as_ref().map(Stream::resume_point),
+            Next::BlockClosed | Next::Dropped => {}
+            Next::Due => {
+                self.reopen().await?;
+                return Ok(None);
+            }
         }
-        self.stream = None;
-        self.retry_at = Instant::now();
         self.show_state().await?;
         Ok(None)
     }
@@ -292,12 +280,11 @@ impl Pane {
     /// tried again later.
     async fn reopen(&mut self) -> Result<()> {
         match self.open().await {
-            Ok(()) => self.delay = FIRST_RETRY,
+            Ok(()) => {}
             Err(err) if refusal(&err) => {
                 if !self.follow().await {
                     return Err(err.context("opening the stream"));
                 }
-                self.retry_at = Instant::now();
             }
             Err(err) if err.is::<Unreadable>() => {
                 self.out.write_all(RESET).await?;
@@ -310,34 +297,26 @@ impl Pane {
             }
             // Not said here: it would land on the program's screen. The title shows the pane is
             // disconnected, and the daemon logs why.
-            Err(_) => {
-                self.retry_at = Instant::now() + self.delay;
-                self.delay = (self.delay * 2).min(LONGEST_RETRY);
-            }
+            Err(_) => {}
         }
         self.show_state().await
     }
 
     async fn open(&mut self) -> Result<()> {
-        if let Some(resume) = self.resume.take() {
-            match Stream::resume(&self.server, resume).await {
-                Ok(Ok(stream)) => {
-                    self.stream = Some(stream);
-                    return Ok(());
-                }
-                // Rex no longer has it, as after a restart: start anew.
-                Ok(Err(_refused)) => {}
-                Err(err) => {
-                    self.resume = Some(resume);
-                    return Err(err);
-                }
-            }
-        }
+        let control = self.rex()?;
+        let out = &mut self.out;
+        let painted = async |stream: &mut Stream| paint(stream, out).await;
+        let opened = self
+            .stream
+            .open(&self.server, &control, &self.block, painted)
+            .await?;
+        // One that is resumed goes on where it was.
+        let Some(splitter) = opened else {
+            return Ok(());
+        };
 
-        let mut stream = Stream::open(&self.server, &self.rex()?, &self.block).await?;
-        self.splitter = paint(&mut stream, &mut self.out).await?;
+        self.splitter = splitter;
         self.filter = Filter::default();
-        self.stream = Some(stream);
         self.out.write_all(&self.drags.setup()).await?;
         self.title.rewrite(&mut self.out).await
     }
@@ -354,7 +333,7 @@ impl Pane {
 
         self.block.session = session;
         self.moved.send_replace(self.block.clone());
-        self.resume = None;
+        self.stream.restart();
         // If it fails, the block is claimed again once the window resizes or gains focus.
         let _ = self.attach(&control).await;
         true
@@ -362,16 +341,8 @@ impl Pane {
 
     /// Show in the title whether the pane is live.
     async fn show_state(&mut self) -> Result<()> {
-        self.title.connected = self.stream.is_some() && self.control.borrow().is_some();
+        self.title.connected = self.stream.is_open() && self.control.borrow().is_some();
         self.title.write(&mut self.out).await
-    }
-}
-
-/// The stream's next message; never, without a stream.
-async fn read(stream: &mut Option<Stream>) -> Next {
-    match stream {
-        Some(stream) => stream.next().await,
-        None => std::future::pending().await,
     }
 }
 
@@ -438,7 +409,7 @@ async fn paint(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
     let painted = |stream: &[u8]| Ok(screen::paint(stream)?.map(|paint| (paint.vt, paint.len)));
     loop {
         let bytes = match stream.next().await {
-            Next::Bytes(bytes) => bytes,
+            data::Next::Bytes(bytes) => bytes,
             other => bail!("stream ended before its snapshot: {other:?}"),
         };
         let Some((vt, live)) = arrival.take(&bytes, painted)? else {
