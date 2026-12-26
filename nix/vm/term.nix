@@ -213,6 +213,22 @@ pkgs.testers.runNixOSTest {
         colors = pixels(x + 5, y + 5, 60, 50)
         assert len(colors) == 1, colors
 
+    with subtest("a pane fades and says so while Rex is away"):
+        RED = "ff0000"
+        red = r"clear; printf '\e[38;2;255;0;0m██████████\e[0m\n'"
+        machine.succeed(f"cat > /tmp/red <<'EOF'\n{red}\nEOF")
+        rex(f"send -b {block} --submit '. /tmp/red'")
+        wait_for(lambda: RED in pixels(*area()), "the blocks")
+
+        # As when the network goes: nothing says that the connection is over.
+        machine.succeed("as-user systemctl --user kill --kill-whom=main -s STOP rex-server")
+        wait_for(lambda: RED not in pixels(*area()), "the pane to fade", 15)
+        assert title().startswith("[disconnected]"), title()
+        machine.screenshot("disconnected")
+
+        machine.succeed("as-user systemctl --user kill --kill-whom=main -s CONT rex-server")
+        wait_for(lambda: RED in pixels(*area()), "the pane as before", 30)
+
     with subtest("a paste of several lines waits for Enter"):
         paste = "-M ctrl -M shift -k v -m shift -m ctrl"
         rex(f"send -b {block} --submit 'clear; cat'")

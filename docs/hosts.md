@@ -6,8 +6,8 @@ to their session's host. A session whose blocks the server runs on one host (`re
 is named with that host too, and its new tabs and splits run there. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
 `host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP, `ssh://` for
 [SSH](#ssh). When Rex or a host
-goes away, its windows stay, titled `[disconnected]`, and come back with it; what is typed
-meanwhile is dropped.
+goes away, its windows stay, titled `[disconnected]` and faded in `rextile-term`, and come back with
+it; what is typed meanwhile is dropped. When the network fails, that shows after 6 to 8 seconds.
 
 ## SSH
 

@@ -71,6 +71,9 @@ const RANG: &str = "🔔 ";
 /// How many times faster a touchpad scrolls than the fingers on it, as gpui counts them.
 const TOUCHPAD_SPEED: f32 = 1.7;
 const SENDING: &str = "Sending the file…";
+const AWAY: &str = "Disconnected: what you type is dropped";
+/// How much of the background goes over a pane that is disconnected.
+const FADED: f32 = 0.5;
 
 /// How far a stream is.
 enum Stream {
@@ -1044,6 +1047,8 @@ impl Render for View {
             return page.p_4().text_color(self.problem()).child(why.clone());
         }
 
+        // Not while the window opens.
+        let away = !self.live && self.grid.is_some();
         // A bar waits for keys, so it goes first.
         let line = match (&self.bar, &self.notice) {
             (Some(bar), _) => Some(self.line().children(self.lines(bar))),
@@ -1054,8 +1059,11 @@ impl Render for View {
             (None, Some(Notice::Failed(why))) => {
                 Some(self.line().text_color(self.problem()).child(why.clone()))
             }
+            (None, None) if away => Some(self.line().child(AWAY)),
             (None, None) => None,
         };
+        let veil = hsla(self.theme.background).opacity(FADED);
+        let veil = away.then(|| div().absolute().inset_0().bg(veil));
         let (fitted, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| fitted.update(cx, |view, _| view.fit(bounds, window)).err(),
@@ -1076,7 +1084,7 @@ impl Render for View {
             },
         )
         .size_full();
-        page.child(screen).children(line)
+        page.child(screen).children(veil).children(line)
     }
 }
 
