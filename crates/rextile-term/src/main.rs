@@ -2,6 +2,7 @@
 
 mod bar;
 mod binding;
+mod brush;
 mod copied;
 mod font;
 mod grab;

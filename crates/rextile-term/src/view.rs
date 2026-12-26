@@ -2,18 +2,16 @@
 
 use std::{
     collections::HashSet,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Corners,
-    CursorStyle, DispatchPhase, Div, Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle,
-    Focusable, Hsla, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, SharedString,
-    TextRun, UnderlineStyle, WeakEntity, Window, WindowAppearance, canvas, div, fill, outline,
-    point, prelude::*, px, size,
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Empty,
+    Entity, ExternalPaths, FileDropEvent, FocusHandle, Focusable, Hsla, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, WeakEntity, Window, WindowAppearance, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::drag::{Part, Role};
@@ -21,13 +19,13 @@ use rextile_vt::{
     arrival::Arrival,
     drag::Cell,
     grid::{
-        Beat, ClipboardLocation, Copy, Cursor, Did, Focus, Frame, Grid, Row, Rule, Ruled,
-        ScrollViewport, Shape, Size, Strength, Underline, Word,
+        Beat, ClipboardLocation, Copy, Did, Focus, Grid, Rule, Ruled, ScrollViewport, Size,
+        Underline,
     },
     hyperlink::Link,
     keys::{Action, Keyboard, Mods, Stroke},
     mouse::{Button, Motion, Spot, Told},
-    picture::{Layer, Picture},
+    picture::Layer,
     search::Found,
     theme::{RgbColor, Theme},
     title::{DISCONNECTED, compose},
@@ -38,8 +36,9 @@ use tokio::sync::oneshot;
 use crate::{
     bar::{self, Act, Bar},
     binding::{Bindings, Does},
+    brush::{Brush, hsla},
     copied,
-    font::{Metrics, place},
+    font::Metrics,
     grab::Grab,
     keys::Shortcut,
     link::{Cells, Ends, Input, Update, Upload},
@@ -72,7 +71,6 @@ const RANG: &str = "🔔 ";
 /// How many times faster a touchpad scrolls than the fingers on it, as gpui counts them.
 const TOUCHPAD_SPEED: f32 = 1.7;
 const SENDING: &str = "Sending the file…";
-const FAINT: f32 = 0.5;
 
 /// How far a stream is.
 enum Stream {
@@ -926,11 +924,7 @@ impl View {
         self.gallery.hang(&frame.pictures, grid, window)?;
         window.paint_quad(fill(bounds, hsla(frame.background)));
 
-        let mut brush = Brush {
-            metrics,
-            origin: self.origin,
-            window,
-        };
+        let mut brush = Brush::new(metrics, self.origin, window);
         brush.pictures(&frame, Layer::BelowBackground, &self.gallery)?;
         for (y, row) in frame.rows.iter().enumerate() {
             brush.fills(y, row);
@@ -1189,176 +1183,6 @@ fn put(copy: Copy, cx: &mut App) {
     }
 }
 
-/// Paints in cells.
-struct Brush<'a> {
-    metrics: &'a Metrics,
-    /// The top left of the first cell.
-    origin: Point<Pixels>,
-    window: &'a mut Window,
-}
-
-impl Brush<'_> {
-    fn at(&self, column: u16, row: usize) -> Point<Pixels> {
-        let cell = self.metrics.cell;
-        self.origin + point(cell.width * f32::from(column), cell.height * row)
-    }
-
-    fn cells(&self, columns: &std::ops::Range<u16>, row: usize) -> Bounds<Pixels> {
-        let cell = self.metrics.cell;
-        let width = cell.width * f32::from(columns.end - columns.start);
-        Bounds::new(self.at(columns.start, row), size(width, cell.height))
-    }
-
-    fn fills(&mut self, y: usize, row: &Row) {
-        for filled in &row.fills {
-            let bounds = self.cells(&filled.columns, y);
-            self.window.paint_quad(fill(bounds, hsla(filled.color)));
-        }
-    }
-
-    fn pictures(&mut self, frame: &Frame, layer: Layer, gallery: &Gallery) -> Result<()> {
-        for picture in &frame.pictures {
-            if picture.layer != layer {
-                continue;
-            }
-            if let Some(image) = gallery.image(picture) {
-                self.picture(picture, image)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn picture(&mut self, picture: &Picture, image: Arc<RenderImage>) -> Result<()> {
-        let scale = self.window.scale_factor();
-        let length = |pixels: u32| px(pixels as f32 / scale);
-        let cell = self.metrics.cell;
-        let (column, row) = picture.cell;
-        let (left, top) = picture.offset;
-        let place = Bounds::new(
-            self.origin
-                + point(
-                    cell.width * column as f32 + length(left),
-                    cell.height * row as f32 + length(top),
-                ),
-            size(length(picture.size.0), length(picture.size.1)),
-        );
-
-        // The whole image is drawn, cut to the piece: gpui would round a piece to whole pixels of
-        // the image, and pieces next to each other wouldn't meet.
-        let whole = image.size(0);
-        let across = place.size.width / picture.piece.0.max(1) as f32;
-        let down = place.size.height / picture.piece.1.max(1) as f32;
-        let start = point(across * picture.from.0 as f32, down * picture.from.1 as f32);
-        let bounds = Bounds::new(
-            place.origin - start,
-            size(across * whole.width.0 as f32, down * whole.height.0 as f32),
-        );
-        self.window
-            .with_content_mask(Some(ContentMask { bounds: place }), |window| {
-                window.paint_image(bounds, bounds, Corners::default(), image, 0, false)
-            })
-    }
-
-    fn cursor(&mut self, cursor: &Cursor) {
-        let mut bounds = self.cells(&cursor.columns, cursor.row.into());
-        let color = hsla(cursor.color);
-        let stroke = self.metrics.stroke;
-        let quad = match cursor.shape {
-            Shape::Hollow => outline(bounds, color, BorderStyle::Solid),
-            Shape::Block => fill(bounds, color),
-            Shape::Bar => {
-                bounds.size.width = stroke;
-                fill(bounds, color)
-            }
-            Shape::Underline => {
-                bounds.origin.y += bounds.size.height - stroke;
-                bounds.size.height = stroke;
-                fill(bounds, color)
-            }
-        };
-        self.window.paint_quad(quad);
-    }
-
-    fn rule(&mut self, y: usize, ruled: &Ruled) {
-        let Metrics {
-            baseline, stroke, ..
-        } = *self.metrics;
-        let color = hsla(ruled.color);
-        let cells = self.cells(&ruled.columns, y);
-        let mut line = |from_top: Pixels| {
-            let mut line = cells;
-            line.origin.y += from_top;
-            line.size.height = stroke;
-            self.window.paint_quad(fill(line, color));
-        };
-
-        let under = baseline + stroke;
-        match ruled.rule {
-            Rule::Over => line(px(0.)),
-            Rule::Through => line(baseline * 0.7),
-            Rule::Under(Underline::Double) => {
-                line(under);
-                line(under + stroke * 2.);
-            }
-            Rule::Under(Underline::Curly) => {
-                let style = UnderlineStyle {
-                    thickness: stroke,
-                    color: Some(color),
-                    wavy: true,
-                };
-                let from = cells.origin + point(px(0.), under);
-                self.window.paint_underline(from, cells.size.width, &style);
-            }
-            Rule::Under(broken @ (Underline::Dotted | Underline::Dashed)) => {
-                for column in ruled.columns.clone() {
-                    for mark in self.metrics.marks(broken) {
-                        let from = self.at(column, y) + point(mark.start, under);
-                        let mark = Bounds::new(from, size(mark.end - mark.start, stroke));
-                        self.window.paint_quad(fill(mark, color));
-                    }
-                }
-            }
-            Rule::Under(_) => line(under),
-        }
-    }
-
-    fn word(&mut self, y: usize, word: &Word) -> Result<()> {
-        let metrics = self.metrics;
-        let mut color = hsla(word.look.color);
-        if word.look.strength == Strength::Faint {
-            color = color.opacity(FAINT);
-        }
-        let run = TextRun {
-            len: word.text.len(),
-            font: metrics.font(word),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let text = self.window.text_system().clone();
-        let layout = text.layout_line(word.text.as_str(), metrics.size, &[run], None);
-
-        let start = self.at(0, y) + point(px(0.), metrics.baseline);
-        let glyphs = || {
-            let runs = layout.runs.iter();
-            runs.flat_map(|run| run.glyphs.iter().map(|glyph| (run.font_id, glyph)))
-        };
-        let shaped = glyphs().map(|(_, glyph)| (word.column(glyph.index), glyph.position.x));
-        let places = place(shaped, metrics.cell.width);
-        for ((font, glyph), x) in glyphs().zip(places) {
-            let at = start + point(x, glyph.position.y);
-            if glyph.is_emoji {
-                self.window.paint_emoji(at, font, glyph.id, metrics.size)?;
-            } else {
-                self.window
-                    .paint_glyph(at, font, glyph.id, metrics.size, color)?;
-            }
-        }
-        Ok(())
-    }
-}
-
 fn mods(held: &Modifiers) -> Mods {
     [
         (held.shift, Mods::SHIFT),
@@ -1369,11 +1193,6 @@ fn mods(held: &Modifiers) -> Mods {
     .into_iter()
     .filter(|(held, _)| *held)
     .fold(Mods::empty(), |all, (_, one)| all | one)
-}
-
-fn hsla(RgbColor { r, g, b }: RgbColor) -> Hsla {
-    let [r, g, b] = [r, g, b].map(|part| f32::from(part) / 255.);
-    Rgba { r, g, b, a: 1. }.into()
 }
 
 #[cfg(test)]
