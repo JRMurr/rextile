@@ -27785,6 +27785,11 @@ let
               "termios"
             ];
           }
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "test-util" ];
+          }
         ];
 
       };
@@ -31460,6 +31465,7 @@ let
           "signal-hook-registry"
           "socket2"
           "sync"
+          "test-util"
           "time"
           "tokio-macros"
           "tracing"

@@ -1,5 +1,6 @@
+use super::closing::LIMIT;
 use super::endings::MOST_ENDS;
-use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
+use super::rig::{BLOCK, Clock, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
 use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
@@ -13,7 +14,7 @@ use rextile_pane::ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -274,6 +275,7 @@ fn side_by_side(other: &str, ratio: f64) -> Tree {
 /// Listing ports asks every pane, and one that never answers takes up the whole timeout.
 #[tokio::test]
 async fn a_silent_pane_leaves_other_commands_prompt() {
+    let clock = Clock::stop();
     for (name, request) in [("ports", Request::Ports), ("actions", Request::Actions)] {
         let asked = Arc::new(AtomicBool::new(false));
         let pane_asked = asked.clone();
@@ -289,9 +291,11 @@ async fn a_silent_pane_leaves_other_commands_prompt() {
 
         let slow = tokio::spawn(async move { send(&request).await });
         eventually("the pane to be asked", || asked.load(Ordering::SeqCst)).await;
-        let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
-        assert!(listed.is_ok_and(|l| l.is_ok()), "ls during {name}");
-        assert!(slow.await.unwrap().is_ok(), "{name}");
+        let listed = tokio::spawn(send(&Request::Ls));
+        eventually("ls", || listed.is_finished()).await;
+        assert!(listed.await.unwrap().is_ok(), "ls during {name}");
+        assert!(!slow.is_finished(), "{name}");
+        assert!(clock.finish(slow).await.is_ok(), "{name}");
         rig.daemon.abort();
     }
 }
@@ -300,17 +304,30 @@ async fn a_silent_pane_leaves_other_commands_prompt() {
 #[tokio::test]
 async fn a_silent_pane_leaves_other_ports_listed() {
     const QUIET: &str = "block:00000000-0000-0000-0000-00000000dddd";
-    let rig = Rig::start("other-ports", |method, payload| match method {
+    let clock = Clock::stop();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let panes_asked = asked.clone();
+    let rig = Rig::start("other-ports", move |method, payload| match method {
         "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, QUIET])),
         "block.method" if payload["method"] != "ports" => one_session(method, payload),
-        "block.method" if payload["block_id"] == QUIET => Answer::Silence,
-        "block.method" => Answer::Ok(json!({"ports": [{"port": 5173, "address": "127.0.0.1"}]})),
+        "block.method" => {
+            panes_asked.fetch_add(1, Ordering::SeqCst);
+            match payload["block_id"] == QUIET {
+                true => Answer::Silence,
+                false => Answer::Ok(json!({"ports": [{"port": 5173, "address": "127.0.0.1"}]})),
+            }
+        }
         _ => one_session(method, payload),
     })
     .await;
     rig.until(|listing| listing.contains(QUIET)).await;
 
-    let ports = send(&Request::Ports).await.unwrap();
+    let ports = tokio::spawn(send(&Request::Ports));
+    eventually("the panes to be asked", || {
+        asked.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    let ports = clock.finish(ports).await.unwrap();
     assert_eq!(ports[0]["listener"]["port"], 5173, "{ports}");
 }
 
@@ -503,6 +520,7 @@ fn idle(args: &[&str]) -> Child {
 async fn a_terminal_that_ignores_being_closed_is_killed() {
     const PAGE: &str = "block:00000000-0000-0000-0000-00000000dddd";
     const KEPT: &str = "block:00000000-0000-0000-0000-00000000eeee";
+    let clock = Clock::stop();
     let ended = Arc::new(AtomicBool::new(false));
     let gone = ended.clone();
     let rig = Rig::start("frozen", move |method, payload| match method {
@@ -533,11 +551,14 @@ async fn a_terminal_that_ignores_being_closed_is_killed() {
     };
     send(&Request::Rename(rename)).await.unwrap();
 
+    clock.pass(LIMIT - super::TICK).await;
+    assert_eq!(terminal.try_wait().unwrap(), None, "killed early");
+    clock.pass(2 * super::TICK).await;
     eventually("the terminal to end", || {
         terminal.try_wait().unwrap().is_some()
     })
     .await;
-    tokio::time::sleep(2 * super::TICK).await;
+    clock.pass(2 * super::TICK).await;
     let left = program.try_wait().unwrap();
     program.kill().unwrap();
     assert_eq!(left, None);

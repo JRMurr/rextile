@@ -2,15 +2,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
-use super::{Launcher, last::Last, run_in};
+use super::{Launcher, TICK, last::Last, run_in};
 use crate::model::Programs;
-use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, scratch, view};
+use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, moment, scratch, view};
 use rextile_pane::ipc::{Request, send};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
@@ -19,6 +19,43 @@ pub const BLOCK: &str = "block:00000000-0000-0000-0000-00000000cccc";
 
 /// The picker the daemon was started with.
 pub const PICKER: &str = "wofi --dmenu";
+
+/// Tokio's clock, stopped until this is dropped: time passes only by [`Self::pass`]. Stop it
+/// before what is to go by it starts.
+///
+/// Paused, tokio's clock would jump to the next timer whenever all tasks wait, also for a
+/// socket. It doesn't while blocking work runs, such as waiting for this to be dropped.
+pub struct Clock {
+    _held: std::sync::mpsc::Sender<()>,
+}
+
+impl Clock {
+    pub fn stop() -> Self {
+        let (held, dropped) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || dropped.recv());
+        tokio::time::pause();
+        Self { _held: held }
+    }
+
+    /// Let time pass, a tick at a time, with a moment for what is due in each.
+    pub async fn pass(&self, time: Duration) {
+        let end = tokio::time::Instant::now() + time;
+        while tokio::time::Instant::now() < end {
+            tokio::time::advance(TICK).await;
+            moment().await;
+        }
+    }
+
+    /// Let time pass until `task` is over.
+    pub async fn finish<T>(&self, task: JoinHandle<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        while !task.is_finished() {
+            assert!(Instant::now() < deadline, "it never ends");
+            self.pass(TICK).await;
+        }
+        task.await.unwrap()
+    }
+}
 
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
@@ -79,7 +116,7 @@ impl Rig {
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
     pub async fn until(&self, check: impl Fn(&str) -> bool) {
-        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let deadline = Instant::now() + PATIENCE;
         loop {
             assert!(!self.daemon.is_finished(), "the daemon stopped");
             if let Ok(listing) = send(&Request::Ls).await
@@ -87,8 +124,8 @@ impl Rig {
             {
                 return;
             }
-            assert!(tokio::time::Instant::now() < deadline, "timed out");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "timed out");
+            moment().await;
         }
     }
 }

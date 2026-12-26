@@ -2,6 +2,8 @@
 
 mod wm;
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
@@ -81,15 +83,20 @@ pub fn read_parts<E: Events>(
     })
 }
 
-/// Wait until `check` holds, or fail after [`PATIENCE`].
+/// Let others run a moment, by the real clock whatever tokio's does.
+pub async fn moment() {
+    const MOMENT: Duration = Duration::from_millis(2);
+    let slept = tokio::task::spawn_blocking(|| std::thread::sleep(MOMENT));
+    slept.await.expect("sleeping doesn't panic");
+}
+
+/// Wait until `check` holds, or fail after [`PATIENCE`], by the real clock.
 pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    let waiting = async {
-        while !check() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    };
-    let waited = tokio::time::timeout(PATIENCE, waiting).await;
-    assert!(waited.is_ok(), "timed out waiting for {what}");
+    let deadline = Instant::now() + PATIENCE;
+    while !check() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        moment().await;
+    }
 }
 
 /// A split tree of `blocks`, in that order.

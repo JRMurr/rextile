@@ -1,7 +1,9 @@
 //! Which panes keep ending right after they open, such as one that can't read Rex's snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 /// A window that was open for less has failed. A pane shows its error for half as long.
 const BRIEF: Duration = Duration::from_secs(10);

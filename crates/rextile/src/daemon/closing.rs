@@ -2,10 +2,12 @@
 //! ignores being asked again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 /// How long a window may take to close.
-const LIMIT: Duration = Duration::from_secs(5);
+pub const LIMIT: Duration = Duration::from_secs(5);
 
 /// What to do about a window that is to close.
 #[derive(Clone, Copy, Debug, PartialEq)]

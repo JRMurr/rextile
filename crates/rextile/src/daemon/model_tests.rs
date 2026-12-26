@@ -3,7 +3,7 @@
 
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::Instant;
 
 use hegel::generators as gs;
 use rex_client::control::{Control, Role, refused};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::rig::{Rig, SESSION, one_session};
 use crate::model::{Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, workspace};
-use crate::testing::{Answer, FakeWm, PATIENCE, scratch};
+use crate::testing::{Answer, FakeWm, PATIENCE, moment, scratch};
 use crate::wm::Event;
 use rextile_pane::ipc::{Rename, Request, send};
 
@@ -197,7 +197,7 @@ fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
 
 /// Wait until the windows are as Rex has them.
 async fn settled(rig: &Rig, rex: &Rex) {
-    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         assert!(!rig.daemon.is_finished(), "the daemon stopped");
         let listed = send(&Request::Ls).await;
@@ -205,16 +205,16 @@ async fn settled(rig: &Rig, rex: &Rex) {
             listed.unwrap();
             return;
         };
-        assert!(tokio::time::Instant::now() < deadline, "{differs}");
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert!(Instant::now() < deadline, "{differs}");
+        moment().await;
     }
 }
 
 async fn heard(rex: &Rex, before: usize) {
-    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let deadline = Instant::now() + PATIENCE;
     while rex.asked() == before {
-        assert!(tokio::time::Instant::now() < deadline, "Rex wasn't asked");
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(Instant::now() < deadline, "Rex wasn't asked");
+        moment().await;
     }
 }
 
@@ -595,13 +595,13 @@ impl Drop for Server {
 
 async fn compare(tc: &hegel::TestCase, endpoint: &str) {
     let server = rex_client::Server::parse(endpoint);
-    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let deadline = Instant::now() + PATIENCE;
     let (control, _events): (Control, _) = loop {
         match Control::subscribe(&server, Role::Other).await {
             Ok(open) => break open,
-            Err(err) => assert!(tokio::time::Instant::now() < deadline, "{err:#}"),
+            Err(err) => assert!(Instant::now() < deadline, "{err:#}"),
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        moment().await;
     };
     let attach = async || {
         let all = json!({"event_scope": "session"});

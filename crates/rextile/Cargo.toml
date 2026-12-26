@@ -29,3 +29,4 @@ hegeltest.workspace = true
 rex-fake.workspace = true
 rextile-wm = { workspace = true, features = ["testing"] }
 rustix = { workspace = true, features = ["process", "pty", "termios"] }
+tokio = { workspace = true, features = ["test-util"] }
