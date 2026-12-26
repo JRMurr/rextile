@@ -183,7 +183,7 @@ pkgs.testers.runNixOSTest {
         rex_has(session, ("vertical", a, b), start[1])
 
     with subtest("the other panes leave a gap where a carried one would go"):
-        def leaves(name, *want):
+        def leaves(*want):
             """b's share of the tab: where it starts and its size."""
             def shares():
                 x, y, width, height = box(b)
@@ -192,18 +192,17 @@ pkgs.testers.runNixOSTest {
             def check():
                 near = lambda: all(abs(p - q) < 0.03 for p, q in zip(shares(), want))
                 wait_for(near, f"b at {want}, not {shares()}")
-                machine.screenshot("gap-" + name)
             return check
 
         # a is over b.
-        drag(middle(a), (1240, 400), held=leaves("right", 0, 0, 0.5, 1))
+        drag(middle(a), (1240, 400), held=leaves(0, 0, 0.5, 1))
         rex_has(session, ("horizontal", b, a), start[1])
-        drag(middle(a), (640, 40), held=leaves("over", 0, 0.5, 1, 0.5))
+        drag(middle(a), (640, 40), held=leaves(0, 0.5, 1, 0.5))
         rex_has(session, ("vertical", a, b), start[1])
         # The swap.
-        drag(middle(a), (640, 400), held=leaves("swap-down", 0, 0, 1, 0.5))
+        drag(middle(a), (640, 400), held=leaves(0, 0, 1, 0.5))
         rex_has(session, ("vertical", b, a), start[1])
-        drag(middle(a), (640, 400), held=leaves("swap-up", 0, 0.5, 1, 0.5))
+        drag(middle(a), (640, 400), held=leaves(0, 0.5, 1, 0.5))
         rex_has(session, ("vertical", a, b), start[1])
 
     with subtest("letting go of the modifier first is as good"):
