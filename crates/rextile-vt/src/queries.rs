@@ -1,5 +1,6 @@
 //! Keeps a program's queries from the local terminal. Rex answers them, and also sends them here:
-//! a second answer would reach the program as typing.
+//! a second answer would reach the program as typing. What the terminal has to act on, and would
+//! answer too, goes there with its answer turned off.
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -16,6 +17,10 @@ const WINDOW_REPORTS: [&[u8]; 9] = [
 const COLOR_COMMANDS: [&[u8]; 13] = [
     b"4", b"5", b"10", b"11", b"12", b"13", b"14", b"15", b"16", b"17", b"18", b"19", b"21",
 ];
+
+const GRAPHICS: &[u8] = b"\x1b_G";
+/// In a graphics command: don't answer, not even that it failed.
+const QUIET: &[u8] = b"q=2";
 
 /// Removes queries from program output, chunk by chunk.
 #[derive(Default)]
@@ -97,7 +102,11 @@ impl Filter {
             Verdict::QueryStart => State::Dropping,
             _ => State::Ground,
         };
-        if matches!(verdict, Verdict::Undecided | Verdict::Other) {
+        if verdict == Verdict::Other
+            && let Some(quiet) = quieted(&self.held)
+        {
+            out.extend(quiet);
+        } else if matches!(verdict, Verdict::Undecided | Verdict::Other) {
             out.append(&mut self.held);
             // The ESC may start a sequence of its own.
             if out.last() == Some(&ESC) {
@@ -221,6 +230,18 @@ fn apc(body: &[u8]) -> Verdict {
     }
 }
 
+/// A graphics command, as far as its data, that isn't answered; `None` for other sequences.
+fn quieted(sequence: &[u8]) -> Option<Vec<u8>> {
+    let command = sequence.strip_prefix(GRAPHICS)?;
+    let control = command.strip_suffix(b";").or_else(|| terminated(command))?;
+    let end = &command[control.len()..];
+
+    let pairs = control.split(|&b| b == b',');
+    let others = pairs.filter(|pair| !pair.is_empty() && !pair.starts_with(b"q="));
+    let pairs: Vec<&[u8]> = others.chain([QUIET]).collect();
+    Some([GRAPHICS, &pairs.join(&b','), end].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use hegel::generators::{integers, sampled_from, vecs};
@@ -276,7 +297,6 @@ mod tests {
         b"\x1b]52;c;?\x07",
         b"\x1b]7;file://attic/home\x1b\\",
         b"\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;/wAA\x1b\\",
-        b"\x1b_Ga=p,i=1\x1b\\",
         b"\x1bPq#0;2;0;0;0\x1b\\",
         // Cut short by what follows.
         b"\x1b]11;?\x1b[1m",
@@ -284,13 +304,33 @@ mod tests {
         b"\x1b\x1b[1m",
     ];
 
+    /// Graphics commands that are answered, and what is relayed of them.
+    const ANSWERED: &[(&[u8], &[u8])] = &[
+        (b"\x1b_Ga=p,i=1\x1b\\", b"\x1b_Ga=p,i=1,q=2\x1b\\"),
+        (b"\x1b_Ga=p,i=1\x07", b"\x1b_Ga=p,i=1,q=2\x07"),
+        // Fails aloud.
+        (
+            b"\x1b_Gq=1,a=T,f=24,i=1;/wAA\x1b\\",
+            b"\x1b_Ga=T,f=24,i=1,q=2;/wAA\x1b\\",
+        ),
+        (b"\x1b_Gm=0;/wAA\x1b\\", b"\x1b_Gm=0,q=2;/wAA\x1b\\"),
+        (b"\x1b_G;/wAA\x1b\\", b"\x1b_Gq=2;/wAA\x1b\\"),
+    ];
+
+    fn relayed(sequence: &'static [u8]) -> &'static [u8] {
+        let answered = ANSWERED.iter().find(|(sent, _)| *sent == sequence);
+        answered.map_or(sequence, |(_, relayed)| relayed)
+    }
+
     /// Only queries are removed, wherever the output is cut into chunks.
     #[hegel::test]
     fn queries_are_removed_and_the_rest_is_kept(tc: hegel::TestCase) {
-        let sequences = [QUERIES, OTHERS].concat();
+        let answered: Vec<&[u8]> = ANSWERED.iter().map(|&(sent, _)| sent).collect();
+        let sequences = [QUERIES, OTHERS, &answered].concat();
         let drawn = tc.draw(vecs(sampled_from(sequences)));
         let output = drawn.concat();
-        let kept: Vec<&[u8]> = drawn.into_iter().filter(|s| !QUERIES.contains(s)).collect();
+        let kept = drawn.into_iter().filter(|s| !QUERIES.contains(s));
+        let kept: Vec<&[u8]> = kept.map(relayed).collect();
 
         let mut cuts = tc.draw(vecs(integers::<usize>().max_value(output.len())));
         cuts.extend([0, output.len()]);
