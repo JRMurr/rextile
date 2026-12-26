@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
     Generation, INodeNo, LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, Request,
+    ReplyEmpty, ReplyEntry, ReplyOpen, Request, Session, SessionUnmounter,
 };
 
 use crate::tree::{self, Busy, Kind, Known, Tree};
@@ -24,8 +24,22 @@ const PREFERRED_READ: u32 = 128 << 10;
 const FOLDER_MODE: u16 = 0o755;
 const FILE_MODE: u16 = 0o644;
 
-/// Mounted until dropped.
-pub fn spawn(tree: Arc<Tree>, at: &Path) -> io::Result<BackgroundSession> {
+/// Mounted until dropped, which waits for apps to close their files.
+pub struct Mounted {
+    session: BackgroundSession,
+    unmounter: SessionUnmounter,
+}
+
+impl Mounted {
+    /// Unmount without waiting. Files still open work until this process ends.
+    pub fn end(mut self) -> io::Result<()> {
+        let unmounted = self.unmounter.unmount();
+        std::mem::forget(self.session);
+        unmounted
+    }
+}
+
+pub fn spawn(tree: Arc<Tree>, at: &Path) -> io::Result<Mounted> {
     let owner = std::fs::metadata(at)?;
     let shown = Shown {
         tree,
@@ -42,7 +56,11 @@ pub fn spawn(tree: Arc<Tree>, at: &Path) -> io::Result<BackgroundSession> {
         MountOption::NoDev,
         MountOption::FSName("rextile".into()),
     ];
-    fuser::spawn_mount(shown, at, &config)
+    let mut session = Session::new(shown, at, &config)?;
+    Ok(Mounted {
+        unmounter: session.unmount_callable(),
+        session: session.spawn()?,
+    })
 }
 
 /// Paths from the top, by their inode numbers from 1.

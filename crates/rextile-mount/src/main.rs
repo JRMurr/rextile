@@ -107,8 +107,7 @@ async fn serve(cli: Cli) -> Result<()> {
         // Dropped with the rest, which stops `rex cp`.
         never = copy(server, args, cli.progress.then_some(&*folders.copies), wanted) => match never {},
     }
-    drop(mounted);
-    Ok(())
+    mounted.end().context("unmounting")
 }
 
 /// Copy the files when the tree wants them. Tells how much `counted` has meanwhile.

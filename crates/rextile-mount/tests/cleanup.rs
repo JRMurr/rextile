@@ -289,6 +289,22 @@ fn a_drag_may_take_its_time() {
     rig.wait();
 }
 
+/// Such as at logout, which would wait for it.
+#[test]
+#[ignore = "mounts with FUSE"]
+fn a_signal_ends_it_at_once_with_a_file_open() {
+    const PROMPTLY: Duration = Duration::from_secs(2);
+
+    let mut rig = start(&home("mount-prompt"), Copying::Works);
+    let held = rig.step(Step::Hold).join().unwrap();
+    assert!(held.is_some());
+
+    let told = Instant::now();
+    rig.signal(Signal::TERM);
+    rig.wait();
+    assert!(told.elapsed() < PROMPTLY, "{:?}", told.elapsed());
+}
+
 /// The app's own progress bar moves, then.
 #[test]
 #[ignore = "mounts with FUSE"]

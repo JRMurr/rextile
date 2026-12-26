@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest {
               "for tests in ${mountTests}/tests/*; do"
               "  as-user env HEGEL_TEST_CASES=50 $tests --ignored 2>&1 || exit 1; done"
           )
-          assert "4 passed" in ran, ran
+          assert "5 passed" in ran, ran
 
       import re
 
