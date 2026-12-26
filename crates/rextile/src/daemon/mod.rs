@@ -4,6 +4,7 @@
 mod arrange;
 mod closing;
 mod customs;
+mod endings;
 mod float;
 mod forwards;
 mod hosts;
@@ -35,6 +36,7 @@ use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
 use closing::{Closing, Step};
+use endings::Endings;
 use float::{Floated, Left};
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
@@ -77,9 +79,11 @@ struct Daemon {
     held: Option<String>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
-    /// Blocks whose program ran since their tab was last shown. A program that quit, or whose
-    /// window can't be told for its block's, isn't run again until then.
+    /// Blocks whose program ran since their tab was last shown, or whose pane kept ending. A
+    /// program that quit, or whose window can't be told for its block's, isn't run again until
+    /// then.
     ran: BTreeSet<String>,
+    endings: Endings,
     prompts: Prompts,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
@@ -150,6 +154,7 @@ async fn run_in(
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
         ran: BTreeSet::new(),
+        endings: Endings::default(),
         prompts: Prompts::default(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
@@ -522,6 +527,7 @@ impl Daemon {
             .filter_map(|c| class_block(&c.class))
             .collect();
         self.spawning.retain(|block, _| !open.contains(block));
+        self.give_up(&open);
 
         let sessions: Vec<Session> = self.sessions.values().cloned().collect();
         // An earlier daemon may have run these.
@@ -569,6 +575,16 @@ impl Daemon {
         // Last, so that it knows which windows are yet to open.
         self.zoom().await;
         Ok(())
+    }
+
+    /// Leave panes closed that keep ending right after they open, until their tab is next shown.
+    fn give_up(&mut self, open: &BTreeSet<String>) {
+        let held: BTreeSet<&String> = self.sessions.values().flat_map(Session::blocks).collect();
+        self.endings.retain(|block| held.contains(block));
+        for block in self.endings.note(open, Instant::now()) {
+            eprintln!("rextile: {block}'s window keeps closing; show its tab again to retry");
+            self.ran.insert(block);
+        }
     }
 
     /// Let the programs of a tab's blocks that have no window run again.

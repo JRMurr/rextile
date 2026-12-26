@@ -1,3 +1,4 @@
+use super::endings::MOST_ENDS;
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
 use crate::model::{
@@ -417,6 +418,28 @@ async fn a_program_that_quit_runs_again_when_its_tab_is_shown() {
     rig.wm.show(&tab).await.unwrap();
     eventually("the program again", || rig.wm.classes(&tab) == both).await;
     assert_eq!(rig.wm.spawns(&page), 2);
+}
+
+/// Such as one that can't read Rex's snapshot: it would open and close for ever.
+#[tokio::test]
+async fn a_pane_that_keeps_ending_stays_closed_until_its_tab_is_shown() {
+    let rig = Rig::start("pane-fails", one_session).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    let (tab, class) = (workspace(SESSION, TAB), block_class(BLOCK));
+    let open = || !rig.wm.classes(&tab).is_empty();
+    rig.wm.show(&tab).await.unwrap();
+
+    for _ in 0..MOST_ENDS {
+        eventually("the pane", open).await;
+        rig.wm.quit(&class).await;
+    }
+    // Time for another.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.wm.spawns(&class), MOST_ENDS);
+
+    rig.wm.hide(&tab).await.unwrap();
+    rig.wm.show(&tab).await.unwrap();
+    eventually("the pane again", open).await;
 }
 
 /// A process with `args`, which a shell ignores, that runs until it is killed.
