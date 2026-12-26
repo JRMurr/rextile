@@ -38,6 +38,7 @@ pkgs.testers.runNixOSTest {
     SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
     LEFT, RIGHT = "left", "right"
     SUPER = "meta_l"
+    NUDGE = 8
 
     def beside(before, after, direction="horizontal", ratio=0.5):
         return {"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}}
@@ -110,22 +111,25 @@ pkgs.testers.runNixOSTest {
         x, y, width, height = box(block)
         return round(x + width * across), round(y + height * down)
 
-    def floating():
-        return {c["class"]: (*c["at"], *c["size"]) for c in clients().values() if c["floating"]}
+    def places():
+        return {c["class"]: (c["floating"], *c["at"], *c["size"]) for c in clients().values()}
 
     def press(at, name):
         """Hold SUPER and the button. Now and then, on a busy machine, Hyprland starts no drag."""
-        before = floating()
-        over_float = any(x <= at[0] < x + w and y <= at[1] < y + h for x, y, w, h in before.values())
+        before = places()
         for _ in range(3):
             key(SUPER, True)
             button(name, True)
             time.sleep(0.3)
-            if name != LEFT or over_float or floating().keys() - before.keys():
+            # What is held follows.
+            point(at[0] + NUDGE, at[1] + NUDGE)
+            time.sleep(0.3)
+            if places() != before:
                 return
             print("Hyprland picked nothing up; pressing again")
             button(name, False)
             key(SUPER, False)
+            point(*at)
             time.sleep(1)
         raise AssertionError("Hyprland picks nothing up")
 
