@@ -379,7 +379,9 @@ pkgs.testers.runNixOSTest {
       with subtest("the menu creates a session and shows it"):
           menu("New session", "made-by-menu")
           made = tab("made-by-menu")
-          wait_panes(1)
+          [made_pane] = made["blocks"]
+          # Not any: one of the session before may open late, and close.
+          wait_for(lambda: made_pane in geometry(), "its pane", 30)
           assert shown_special() == "special:" + made["workspace"], shown_special()
 
       with subtest("a window of another program goes into a tab and out, and outlives the tab"):
@@ -402,8 +404,8 @@ pkgs.testers.runNixOSTest {
           assert shown_special() == home, shown_special()
           wait_for(lambda: on_screen(native()), "it to have the focus")
           # Beside the pane, not over it.
-          pane = next(c for c in json.loads(machine.succeed("as-user hyprctl clients -j")) if c["class"].startswith("dev.rextile.b"))
-          assert native()["at"][0] >= pane["at"][0] + pane["size"][0], (native(), pane)
+          x, _, width, _ = geometry()[made_pane]
+          assert native()["at"][0] >= x + width, (native(), x, width)
 
           menu("Out of this tab", command="send")
           assert native()["workspace"]["name"] == regular, native()
