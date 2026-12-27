@@ -121,6 +121,11 @@
           rustAttrs.checks
           // {
             docs = docs.check;
+            live-vm-tests = pkgs.runCommand "live-vm-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              cd ${./nix/vm/live}
+              python3 -B -m unittest
+              touch $out
+            '';
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
             import ./nix/vm {

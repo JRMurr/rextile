@@ -63,6 +63,24 @@ let
 
   # Each VM has 4 cores and up to 4 GB. On 16 cores and 31 GB, six at once finish sooner than four.
   maxVms = "6";
+
+  vmChecks = ".#checks.x86_64-linux";
+  vmLiveDir = "$PWD/target/dev-vm";
+  liveEnv = "env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=nix/vm/live LIVE_DIR=\"${vmLiveDir}\"";
+  # The packaged binaries that a test's machine has, by name.
+  vmBinaries = pkgs.writeText "vm-binaries.nix" ''
+    nodes:
+    let
+      cfg = nodes.machine.services.rextile;
+      from = package: name: { ''${name} = "''${package}/bin/''${name}"; };
+    in
+    if !cfg.enable then
+      { }
+    else
+      from cfg.package "rextile"
+      // (if cfg.term.enable then from cfg.term.package "rextile-term" else { })
+      // (if cfg.mount.enable then from cfg.mount.package "rextile-mount" else { })
+  '';
 in
 {
   # Commands run in the caller's cwd; these all need the repo root.
@@ -145,16 +163,43 @@ in
 
   vm =
     command "vm" { description = "run VM tests by name, or all: dev vm [vm-arrange ...]"; } ''
-      checks=.#checks.x86_64-linux
       if (($# == 0)); then
-        mapfile -t names < <(nix eval "$checks" --json --apply builtins.attrNames |
+        mapfile -t names < <(nix eval ${vmChecks} --json --apply builtins.attrNames |
           ${jq} -r '.[] | select(test("^vm(-|$)"))')
         set -- "''${names[@]}"
       fi
       (($# > 0)) || { echo "found no VM tests" >&2; exit 1; }
-      exec nix build -L --no-link --keep-going --max-jobs ${maxVms} "''${@/#/$checks.}"
+      exec nix build -L --no-link --keep-going --max-jobs ${maxVms} "''${@/#/${vmChecks}.}"
     ''
     // {
+      live =
+        command "vm-live"
+          {
+            description = "keep a VM test's VM running for dev vm do: dev vm live vm-arrange";
+          }
+          ''
+            test=''${1:?usage: dev vm live TEST}
+            dir=${vmLiveDir}
+            mkdir -p "$dir"
+            exec 9> "$dir.lock"
+            ${pkgs.util-linux}/bin/flock -n 9 || { echo "a live VM is already running" >&2; exit 1; }
+            rm -rf "$dir"
+            mkdir -p "$dir/out"
+
+            echo "$test" > "$dir/name"
+            nix eval --json "${vmChecks}.$test.nodes" --apply "$(cat ${vmBinaries})" > "$dir/binaries.json"
+            nix eval --raw "${vmChecks}.$test.driver.testScript" > "$dir/booted.py"
+            nix build "${vmChecks}.$test.driver" -o "$dir/driver"
+
+            # Its machines' files go in the runtime dir, by names that another driver's may have.
+            # Without a display, QEMU opens no window.
+            unset DISPLAY WAYLAND_DISPLAY
+            exec ${liveEnv} XDG_RUNTIME_DIR="$dir" \
+              "$dir/driver/bin/nixos-test-driver" --test-script nix/vm/live/serve.py -o "$dir/out"
+          '';
+      "do" = command "vm-do" {
+        description = "run subtests in the live VM, by part of their names, or all: dev vm do [SUBTEST ...]";
+      } ''exec ${liveEnv} ${pkgs.python3}/bin/python3 nix/vm/live/do.py "$@"'';
       shell =
         command "vm-shell" { description = "start the VM test's Python driver, VM kept running"; }
           ''

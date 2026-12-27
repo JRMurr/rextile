@@ -10,7 +10,8 @@ Ask the pinned Rex itself. In the dev shell, start a throwaway server with `dev 
 # Testing
 
 - While iterating, run the narrowest test: `cargo nextest run NAME`, or one VM test with one terminal, `dev vm vm-arrange`. `vm-term-*` is the same test with the other terminal.
+- To try change after change against a VM test, keep its VM: `dev vm live vm-arrange` in the background, then `dev vm do "part of a subtest's name"` after each edit. It swaps in cargo's debug binaries, and boots a clean VM for each run. Name the earlier subtests that yours needs too. After an edit to `share/` or to a VM's Nix, start `dev vm live` again.
 - Run several VM tests in one `dev vm`, not in calls of their own: it keeps too many from running at once.
-- Before handing over, run `dev lint`, `cargo nextest run --workspace` and `dev vm` once each.
+- Before handing over, run `dev lint`, `cargo nextest run --workspace` and `dev vm` once each. `dev vm do` doesn't stand in for them.
 - Send long output to a file and search that. Don't run a test again to see more of it.
 - Don't sit waiting on CI: watch it in the background, and go on.
