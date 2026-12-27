@@ -67,8 +67,8 @@ pkgs.runCommand "rextile-hm-module" { } ''
   unit=${files}/.config/systemd/user/rextile.service
   config=${files}/.config/rextile/config.toml
 
-  grep -qx 'WantedBy=hyprland-session.target' $unit
-  grep -qx 'After=hyprland-session.target' $unit
+  grep -qx 'WantedBy=graphical-session.target' $unit
+  grep -qx 'After=graphical-session.target' $unit
   grep -q 'ExecStart=.*/bin/rextile daemon$' $unit
 
   grep -qx 'terminal = "${terminal}/bin/my-ghostty"' $config

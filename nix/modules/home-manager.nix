@@ -24,8 +24,9 @@ in
   options.services.rextile = shared.options // {
     target = lib.mkOption {
       type = lib.types.str;
-      default = "hyprland-session.target";
-      description = "The systemd user target that starts the daemon; `sway-session.target` for sway.";
+      default = config.wayland.systemd.target;
+      defaultText = lib.literalExpression "config.wayland.systemd.target";
+      description = "The systemd user target that starts the daemon.";
     };
   };
 

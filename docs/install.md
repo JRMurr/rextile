@@ -41,14 +41,14 @@ Then import the module in your home-manager config, with your server's address:
   services.rextile = {
     enable = true;
     settings.server = "unix:///run/user/<user id>/rex/server.sock"; # your address from above
-    # target = "sway-session.target"; # on sway
   };
 }
 ```
 
-This installs rextile and starts its daemon with your session. The daemon starts from
-`hyprland-session.target`, which home-manager's Hyprland module provides. If you start Hyprland
-another way, set `target` to a systemd user target that your session reaches.
+This installs rextile and starts its daemon with your session: from home-manager's
+`wayland.systemd.target`, which is `graphical-session.target` unless you set it. Home-manager's
+Hyprland and sway modules reach that one. If your session doesn't, set `target` to a systemd user
+target that it does.
 
 ## NixOS
 
