@@ -7,6 +7,8 @@ set -euo pipefail
 CACHE=rextile
 PUSHED='^/nix/store/[a-z0-9]{32}-(rust_|rust-minimal-|libghostty|my-ghostty)'
 REX='^/nix/store/[a-z0-9]{32}-rex-'
+# Our own, whose name only looks like Rex's.
+NOT_REX='^/nix/store/[a-z0-9]{32}-rex-client-tests$'
 
 mapfile -t drvs < <(nix path-info --derivation "$@")
 # What a failed check didn't get to isn't there.
@@ -24,7 +26,7 @@ if ((${#paths[@]} == 0)); then
 fi
 
 # Cachix pushes what they refer to as well.
-if nix-store --query --requisites "${paths[@]}" | grep -E "$REX"; then
+if nix-store --query --requisites "${paths[@]}" | grep -vE "$NOT_REX" | grep -E "$REX"; then
   echo "these paths would publish Rex; pushing nothing" >&2
   exit 1
 fi
