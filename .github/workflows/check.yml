@@ -1,9 +1,16 @@
-# Runs every flake check: the VM tests in a job each, the rest in one.
+# Runs every flake check: the VM tests in a job each, the rest in one. Changes to the docs alone are
+# checked by pages.yml.
 name: check
 
 on:
   push:
+    paths-ignore: &docs
+      - "**.md"
+      - .github/workflows/pages.yml
+      - book.toml
+      - docs/**
   pull_request:
+    paths-ignore: *docs
 
 permissions:
   contents: read

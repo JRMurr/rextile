@@ -1,39 +1,46 @@
-# Publishes the docs to GitHub Pages.
+# Checks the docs, and publishes those of main to GitHub Pages.
 name: pages
 
 on:
   push:
-    branches: [main]
-    paths:
+    paths: &docs
+      - "**.md"
       - .github/workflows/pages.yml
       - book.toml
       - docs/**
       - nix/docs.nix
       - flake.lock
+  pull_request:
+    paths: *docs
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.pull_request.number || github.ref }}
+  # A deployment is let finish.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build .#checks.x86_64-linux.docs --no-link --print-build-logs
       - run: nix build .#docs --print-build-logs
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: result/
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
