@@ -24,6 +24,7 @@ Read them at <https://jrmurr.github.io/rextile/>, or here:
 - [Commands](docs/commands.md)
 - [Config](docs/config.md)
 - [rextile-term](docs/term.md): rextile's own terminal
+- [rextile-mount](docs/mount.md): dragging files out of other machines
 - [Bars and launchers](docs/bars.md): the DankMaterialShell widget and launcher mode, and the JSON
   for other bars
 - [Other hosts](docs/hosts.md): sessions on other machines, and `rex open`

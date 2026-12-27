@@ -13,6 +13,7 @@
 - [Commands](commands.md)
 - [Config](config.md)
 - [rextile-term](term.md)
+- [rextile-mount](mount.md)
 - [Bars and launchers](bars.md)
 - [Other hosts](hosts.md)
 - [Layout](layout.md)
