@@ -594,14 +594,49 @@ impl Daemon {
         self.float().await;
         // Trees first, so that each window lands in place as it opens.
         self.push().await;
+        let heir = self.heir(&actions).await?;
         for action in actions {
             if let Err(err) = self.act(action).await {
                 eprintln!("rextile: {err:#}");
             }
         }
+        if let Some((tab, address)) = heir
+            && let Err(err) = self.pass_focus(&tab, &address).await
+        {
+            eprintln!("rextile: {err:#}");
+        }
         // Last, so that it knows which windows are yet to open.
         self.zoom().await;
         Ok(())
+    }
+
+    /// The tab with the focus and the address of a window about to come into it, if any.
+    async fn heir(&self, actions: &[Action]) -> Result<Option<(String, String)>> {
+        let moves = actions.iter().filter_map(|action| match action {
+            Action::Move { address, workspace } => Some((workspace, address)),
+            _ => None,
+        });
+        let moves: Vec<_> = moves.collect();
+        if moves.is_empty() {
+            return Ok(None);
+        }
+
+        let focused = self.wm.focused().await?;
+        let Some(tab) = focused.and_then(|window| window.hidden) else {
+            return Ok(None);
+        };
+        let heir = moves.into_iter().find(|(to, _)| **to == tab);
+        Ok(heir.map(|(_, address)| (tab, address.clone())))
+    }
+
+    /// Focus the window that came into `tab` if the one that had the focus left before: none
+    /// gets it by moving into a tab on screen.
+    async fn pass_focus(&self, tab: &str, address: &str) -> Result<()> {
+        let focused = self.wm.focused().await?;
+        if focused.is_some_and(|window| window.hidden.as_deref() == Some(tab)) {
+            return Ok(());
+        }
+        self.wm.give_focus(address).await
     }
 
     /// Leave panes closed that keep ending right after they open, until their tab is next shown.

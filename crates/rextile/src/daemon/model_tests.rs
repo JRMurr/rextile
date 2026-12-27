@@ -469,6 +469,25 @@ async fn a_minimized_pane_left_alone_gets_the_focus() {
     assert_eq!(rig.wm.focused_class(), Some(block_class(&block(6))));
 }
 
+/// The one that had the focus leaves before the other is there.
+#[tokio::test]
+async fn a_pane_swapped_into_the_tab_on_screen_gets_the_focus() {
+    let (rig, rex) = start("swapped-in").await;
+    for n in [2, 4] {
+        elsewhere("block.close", json!({"block_id": block(n)})).await;
+    }
+    settled(&rig, &rex).await;
+
+    for (tab, comes) in [(LEFT, 3), (RIGHT, 3)] {
+        rig.wm.show(&workspace(SESSION, tab)).await.unwrap();
+        let swap = json!({"block_id": block(1), "other_block_id": block(3)});
+        elsewhere("session.swap_blocks", swap).await;
+        settled(&rig, &rex).await;
+
+        assert_eq!(rig.wm.focused_class(), Some(block_class(&block(comes))));
+    }
+}
+
 /// As on a busy machine: the daemon asked for another by then.
 #[tokio::test]
 async fn a_pane_whose_window_opens_late_has_one() {
@@ -902,6 +921,7 @@ fn follow(tc: &hegel::TestCase) {
             step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {
                 settled(&rig, &rex).await;
+                looked_at(&rig.wm, &rex.model());
             }
         }
         settled(&rig, &rex).await;

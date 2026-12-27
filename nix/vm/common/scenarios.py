@@ -242,6 +242,24 @@ with subtest("a block floated in Rex floats where Rex has it, minimizes, and til
     rextile("kill floats")
     wait_panes(2)
 
+with subtest("a pane swapped into the tab on screen gets the focus"):
+    rex_call("session.create", {"label": "pair", "initial_windows": [{"layout": SHELL}, {"layout": SHELL}]})
+    wait_for(lambda: listed("pair"), "the session pair")
+    here, there = [w["blocks"][0]["block_id"] for w in listed("pair")["windows"]]
+    for w in reversed(listed("pair")["windows"]):
+        rextile(f"show {w['window_id']}")
+    wait_panes(4)
+    wait_focus(here, "the pane")
+    for comes, goes in [(there, here), (here, there)]:
+        rex_call("session.swap_blocks", {
+            "session_id": session_id("pair"), "block_id": here, "other_block_id": there,
+        })
+        wait_for(lambda: pane(comes).tab == home("pair"), "the pane to come")
+        assert on_screen() == home("pair"), outputs()
+        wait_focus(comes, "the pane that came")
+    rextile("kill pair")
+    wait_panes(2)
+
 with subtest("a window of another program goes into a tab and out, and outlives the tab"):
     new("guest")
     rextile("show guest")
