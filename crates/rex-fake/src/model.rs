@@ -373,6 +373,12 @@ impl Model {
         let mut window = closed.window;
         if self.windows == closed.after {
             self.windows = closed.before;
+            // One brought back as the block closed stays.
+            for layer in closed.after.iter().flat_map(|w| &w.layers) {
+                let mut layers = self.windows.iter_mut().flat_map(|w| &mut w.layers);
+                let old = layers.find(|l| l.id == layer.id);
+                old.expect("closing makes no layer").minimized = layer.minimized;
+            }
         } else {
             window = self.name("window");
             self.windows.push(Window {

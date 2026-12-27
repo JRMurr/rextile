@@ -969,6 +969,23 @@ fn pass_focus(fake: &mut Model, real: &Model, tab: &str) {
     }
 }
 
+/// The close left the tab nothing else to show.
+#[test]
+fn the_fake_keeps_a_layer_that_a_close_brought_back_after_its_undo() {
+    let mut fake = with_floats();
+    let args = |n: usize| json!({"session_id": SESSION, "block_id": block(n)});
+    for n in [1, 5, 6] {
+        fake.call("block.close", &args(n)).unwrap();
+    }
+    assert!(fake.windows[0].layers[0].minimized);
+
+    fake.call("block.close", &args(2)).unwrap();
+    fake.call("client.undo_close", &json!({})).unwrap();
+
+    assert!(fake.windows[0].tiled.is_some());
+    assert!(!fake.windows[0].layers[0].minimized);
+}
+
 /// The fake Rex takes, refuses and changes what the real one does.
 #[test]
 #[ignore = "needs rex; the rextile-rex check runs it"]
