@@ -136,6 +136,8 @@ in
     # For limits, which cost time only when they are reached: a busy machine is slow too.
     PATIENCE = 3 * SLOW
     print(f"timeouts scaled by {PATIENCE}")
+    # Seconds between looks at what a test waits for.
+    POLL = 0.1
 
     MONITOR_WIDTH = 1280
     MONITOR_HEIGHT = 800
@@ -179,7 +181,7 @@ in
         deadline = time.monotonic() + timeout * PATIENCE
         while not check():
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
-            time.sleep(1)
+            time.sleep(POLL)
 
     def wait_for_daemon():
         machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * PATIENCE)
