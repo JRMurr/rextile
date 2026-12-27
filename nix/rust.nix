@@ -103,6 +103,7 @@ in
     patchelf --add-rpath ${lib.makeLibraryPath gpui.loaded} $out/bin/rextile-term
   '';
   mountTests = members.rextile-mount.testBuildOnly;
+  wmTests = members.rextile-wm.testBuildOnly;
   checks =
     workspace.checks
     // {
@@ -134,7 +135,7 @@ in
       };
       sway-client = tests "rextile-wm" {
         name = "sway-client";
-        select = "--ignored";
+        select = "--ignored sway::";
         # One sway for all of them: one after another.
         jobs = "1";
         attrs = import ./sway-client.nix { inherit pkgs; };

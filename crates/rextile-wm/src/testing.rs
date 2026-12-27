@@ -1,5 +1,6 @@
 //! Stand-ins for a Rex server and for a window manager, so tests can drive the daemon and panes.
 
+mod alike;
 mod wm;
 
 use std::time::{Duration, Instant};
@@ -11,8 +12,9 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
+pub use alike::{ByHand, does_as_the_fake};
 pub use rex_fake::{Answer, PATIENCE, fake_rex, scratch};
-pub use wm::{FakeWm, Speed};
+pub use wm::{FakeWm, Like, Speed};
 
 /// A `session.view` result: one tab holding `blocks`, side by side.
 pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {

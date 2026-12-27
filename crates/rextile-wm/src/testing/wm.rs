@@ -26,6 +26,18 @@ pub enum Speed {
     Held,
 }
 
+/// The window manager to act like, where they differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Like {
+    /// A tab on screen stays once its last window closes. Of windows opened in a hidden tab, the first
+    /// gets the focus.
+    #[default]
+    Sway,
+    /// A tab is hidden once its last window closes. Where no window had the focus yet, the mouse
+    /// decides: see [`FakeWm::pick`].
+    Hyprland,
+}
+
 /// A window asked for that hasn't opened yet.
 struct Coming {
     class: String,
@@ -40,6 +52,7 @@ pub struct FakeWm(Arc<Mutex<State>>);
 struct State {
     windows: Vec<Placed>,
     speed: Speed,
+    like: Like,
     /// Oldest first.
     coming: Vec<Coming>,
     /// The addresses of windows asked to close that haven't yet, oldest first.
@@ -65,6 +78,10 @@ struct State {
     focused: Option<String>,
     /// The addresses of windows, the one focused last at the end.
     used: Vec<String>,
+    /// The addresses of windows that never had the focus.
+    fresh: BTreeSet<String>,
+    /// The fresh window that got the focus last, unless one that had it before did since.
+    guessed: Option<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
     /// How many tabs were left.
@@ -86,7 +103,9 @@ impl State {
             window.is_some_and(|w| w.hidden == self.shown)
         };
         let last = self.used.iter().rev().find(there).cloned();
+        let guessed = last.clone().filter(|address| self.fresh.contains(address));
         self.focus(last.as_deref());
+        self.guessed = guessed;
     }
 
     fn focus(&mut self, address: Option<&str>) {
@@ -95,7 +114,9 @@ impl State {
             .iter()
             .find(|w| Some(w.address.as_str()) == address);
         let class = window.map(|w| w.class.clone());
+        self.guessed = None;
         if let Some(address) = address {
+            self.fresh.remove(address);
             self.used.retain(|a| a != address);
             self.used.push(address.into());
         }
@@ -124,25 +145,39 @@ impl State {
             address: address.clone(),
             class,
         });
-        match self.shown.as_ref() == Some(&tab) {
-            true => self.focus(Some(&address)),
-            // One opened out of sight is the last to get it.
-            false => self.used.insert(0, address),
+        if self.shown.as_ref() == Some(&tab) {
+            self.focus(Some(&address));
+            return;
         }
+        // It is the last to get it.
+        self.fresh.insert(address.clone());
+        self.used.insert(0, address);
     }
 
     fn remove(&mut self, address: &str) -> Result<()> {
-        let class = self.window(address)?.class.clone();
+        let window = self.window(address)?;
+        let (class, tab) = (window.class.clone(), window.hidden.clone());
         self.windows.retain(|w| w.address != address);
         self.used.retain(|a| a != address);
         self.stack.retain(|a| a != address);
         self.tell(Event::WindowClosed {
             address: address.into(),
         });
+        let empty = self.windows.iter().all(|w| w.hidden != tab);
+        if self.like == Like::Hyprland && empty && tab.is_some() && self.shown == tab {
+            self.hide();
+        }
         if self.focused.as_ref() == Some(&class) {
             self.refocus();
         }
         Ok(())
+    }
+
+    /// Take the tab on screen off it.
+    fn hide(&mut self) {
+        self.shown = None;
+        self.refocus();
+        self.tell(Event::TabShown(None));
     }
 
     /// What Hyprland does when another window of the tab gets the focus.
@@ -180,6 +215,34 @@ impl FakeWm {
     /// From now on, windows open and close at `speed`.
     pub fn set_speed(&self, speed: Speed) {
         self.state().speed = speed;
+    }
+
+    /// From now on, act like `like`.
+    pub fn set_like(&self, like: Like) {
+        self.state().like = like;
+    }
+
+    /// Whether the focus went to a window that never had it, where Hyprland goes by the mouse.
+    pub fn guessed(&self) -> bool {
+        let state = self.state();
+        state.like == Like::Hyprland && state.guessed.is_some()
+    }
+
+    /// The mouse was over the window of `class`, not over the one [guessed](Self::guessed).
+    pub fn pick(&self, class: &str) {
+        let mut state = self.state();
+        if state.focused.as_deref() == Some(class) {
+            return;
+        }
+        if let Some(guessed) = state.guessed.take() {
+            state.used.retain(|a| *a != guessed);
+            state.used.insert(0, guessed.clone());
+            state.fresh.insert(guessed);
+        }
+        let mut windows = state.windows.iter();
+        let picked = windows.find(|w| w.class == class).expect("it is open");
+        let address = picked.address.clone();
+        state.focus(Some(&address));
     }
 
     /// How many windows were asked for that haven't opened.
@@ -553,9 +616,7 @@ impl Wm for FakeWm {
     async fn hide(&self, tab: &str) -> Result<()> {
         let mut state = self.state();
         if state.shown.as_deref() == Some(tab) {
-            state.shown = None;
-            state.refocus();
-            state.tell(Event::TabShown(None));
+            state.hide();
         }
         Ok(())
     }

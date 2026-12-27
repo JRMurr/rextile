@@ -130,6 +130,12 @@
               module = self.nixosModules.default;
             }
             // {
+              vm-hypr-client = import ./nix/vm/hypr-client.nix {
+                inherit pkgs;
+                inherit (rustAttrs) wmTests;
+                rex = rex.packages.${system}.rex;
+                module = self.nixosModules.default;
+              };
               hm-module = import ./nix/modules/home-manager-test.nix {
                 inherit pkgs home-manager;
                 module = self.homeManagerModules.default;

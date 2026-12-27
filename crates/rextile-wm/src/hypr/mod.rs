@@ -588,8 +588,35 @@ fn lua_string(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::Intent;
-    use crate::testing::{draw_parts, read_parts, scratch};
+    use crate::testing::{ByHand, Like, does_as_the_fake, draw_parts, read_parts, scratch};
     use crate::wm::Events as _;
+
+    #[async_trait]
+    impl ByHand for Hypr {
+        const LIKE: Like = Like::Hyprland;
+
+        async fn leave(&self) -> Result<()> {
+            self.dispatch(r#"hl.dsp.focus({ workspace = "1" })"#).await
+        }
+
+        async fn take_out(&self, class: &str) -> Result<()> {
+            let windows = self.windows().await?;
+            let window = windows.iter().find(|w| w.class == class);
+            let address = &window.context("it is open")?.address;
+            self.dispatch(&move_silent(address, "1")).await?;
+            for tab in self.shown_tabs().await? {
+                self.hide(&tab).await?;
+            }
+            self.dispatch(&focus(address)).await
+        }
+    }
+
+    #[hegel::test(test_cases = 150)]
+    #[ignore = "needs a Hyprland of its own; the vm-hypr-client check starts one"]
+    fn the_fake_does_as_hyprland_does(tc: hegel::TestCase) {
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        does_as_the_fake(&tc, &Hypr::running(Path::new(&dir)).unwrap());
+    }
 
     #[test]
     fn parses_window_events() {
