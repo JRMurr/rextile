@@ -1,5 +1,5 @@
-//! The daemon: keeps one Ghostty window per placed Rex terminal block, places them as Rex lays
-//! them out, and serves the CLI.
+//! The daemon: keeps one window per placed Rex block, places them as Rex lays them out, and serves
+//! the CLI.
 
 mod arrange;
 mod closing;
@@ -768,7 +768,7 @@ impl Daemon {
 }
 
 /// Log a handler's failure: the daemon goes on with what it could do, and only losing the
-/// ends it. Rex going away mid-request is no failure: a `Down` follows, then an `Up`, which
+/// window manager ends it. Rex going away mid-request is no failure: a `Down` follows, then an `Up`, which
 /// reads everything again.
 fn logged(handled: Result<()>) {
     if let Err(err) = unless_lost(handled) {

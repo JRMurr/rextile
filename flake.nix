@@ -73,6 +73,10 @@
             ;
           rex = rex.packages.${system}.rex;
         };
+        docs = import ./nix/docs.nix {
+          inherit pkgs;
+          inherit (rustAttrs) binary;
+        };
       in
       {
         formatter = pkgs.nixfmt;
@@ -109,11 +113,15 @@
           inherit (rustAttrs) binary;
         };
         packages.crate2nix = rustAttrs.crate2nix;
+        packages.docs = docs.site;
         packages.mount = rustAttrs.mount;
         packages.term = rustAttrs.term;
 
         checks =
           rustAttrs.checks
+          // {
+            docs = docs.check;
+          }
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
             import ./nix/vm {
               inherit pkgs;

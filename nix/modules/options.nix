@@ -95,7 +95,7 @@ in
       example = {
         server = "unix:///run/rex/server.sock";
       };
-      description = "config.toml settings besides `terminal`: `server` (Rex endpoint), `menu`, `hook` and `programs`.";
+      description = "config.toml settings besides `terminal` and `term`: `server` (Rex endpoint), `menu`, `rex`, `hook`, `spawn_timeout_secs` and `programs`.";
     };
   };
 

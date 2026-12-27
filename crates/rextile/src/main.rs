@@ -49,7 +49,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Keep a Ghostty window per Rex terminal block, one hidden workspace per tab.
+    /// Keep a window per Rex pane, and a workspace per tab.
     Daemon,
     /// List sessions and their tabs.
     Ls {
