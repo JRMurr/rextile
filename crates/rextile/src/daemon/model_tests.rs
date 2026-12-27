@@ -929,8 +929,9 @@ fn outline(model: &Model, known: &BTreeSet<String>) -> String {
     outline
 }
 
-/// Bring back the minimized layers of `fake` that a focused block went to.
-fn refocus(fake: &mut Model, real: &Model, args: &Value) {
+/// Bring back the minimized layers of `fake` that Rex brought back in `real`: the focus went to
+/// them. `was` is Rex's model before.
+fn refocus(fake: &mut Model, was: &Model, real: &Model, args: &Value) {
     let named = ["block_id", "other_block_id", "anchor_block_id"];
     let named: Vec<&str> = named.iter().filter_map(|key| args[key].as_str()).collect();
     for (fake, real) in fake.windows.iter_mut().zip(&real.windows) {
@@ -943,6 +944,28 @@ fn refocus(fake: &mut Model, real: &Model, args: &Value) {
                 fake.minimized = real.minimized;
             }
         }
+    }
+    let left = |window: &&Window| {
+        let had = |w: &Window| w.blocks().iter().any(|b| named.contains(b));
+        had(window) && !real.windows.iter().any(|w| w.id == window.id && had(w))
+    };
+    for left in was.windows.iter().filter(left) {
+        pass_focus(fake, real, &left.id);
+    }
+}
+
+/// Bring back the layer that got the focus once the block that had it left this tab, if one did.
+fn pass_focus(fake: &mut Model, real: &Model, tab: &str) {
+    let fake = fake.windows.iter_mut().find(|w| w.id == tab);
+    let real = real.windows.iter().find(|w| w.id == tab);
+    let (Some(fake), Some(real)) = (fake, real) else {
+        return;
+    };
+    let layers = fake.layers.iter_mut().zip(&real.layers);
+    let back = layers.filter(|(fake, real)| fake.minimized && !real.minimized);
+    // Any more would be a mistake of the fake's.
+    for (fake, _) in back.take(1) {
+        fake.minimized = false;
     }
 }
 
@@ -1049,8 +1072,8 @@ async fn compare(tc: &hegel::TestCase, endpoint: &str) {
             (Err(err), Err(code)) => assert!(refused(&err, code), "{code}, not {err:#}"),
             (real, fake) => panic!("Rex: {real:?}, the fake: {fake:?}"),
         }
-        real = view().await;
-        refocus(&mut fake, &real, &args);
+        let was = std::mem::replace(&mut real, view().await);
+        refocus(&mut fake, &was, &real, &args);
         assert_eq!(outline(&fake, &known), outline(&real, &known));
     }
 }
