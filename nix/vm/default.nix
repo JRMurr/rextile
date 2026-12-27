@@ -1,4 +1,4 @@
-# The VM tests, by the name of their flake check: each runs with every terminal.
+# The VM tests, by the name of their flake check: most run with every terminal.
 {
   pkgs,
   rex,
@@ -17,8 +17,9 @@ let
 
   # By what the names of their checks end with.
   tests = {
-    dms = ./dms.nix;
+    arrange = ./arrange.nix;
     drag = ./drag.nix;
+    hosts = ./hosts.nix;
     hyprland = ./hyprland.nix;
     mouse = ./mouse.nix;
     open = ./open.nix;
@@ -51,6 +52,9 @@ let
 in
 matrix
 // {
+  # Of DMS's own surfaces, which no terminal changes.
+  vm-dms = vmTest ./dms.nix { terminal = terminals.vm; };
+  vm-dms-menus = vmTest ./dms-menus.nix { terminal = terminals.vm; };
   # What only rextile-term does.
   vm-term = vmTest ./term.nix { };
 }
