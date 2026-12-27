@@ -1,15 +1,17 @@
-//! `rextile pane` as its window runs it: on a terminal, against a fake Rex.
+//! `rextile pane` as its window runs it: on a terminal, against a fake Rex or a real one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::{sleep, timeout};
 
 use rex_fake::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
@@ -41,7 +43,17 @@ fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
 
 /// The same, on a terminal of this many columns and rows. It can't reach the session these
 /// tests run in: not its window manager, nor its daemon.
-fn sized_pane(dir: &Path, endpoint: &str, (columns, rows): (u16, u16)) -> (Child, std::fs::File) {
+fn sized_pane(dir: &Path, endpoint: &str, size: (u16, u16)) -> (Child, std::fs::File) {
+    pane_of(dir, endpoint, (SESSION, BLOCK), size)
+}
+
+/// The same, showing this block of this session.
+fn pane_of(
+    dir: &Path,
+    endpoint: &str,
+    (session, block): (&str, &str),
+    (columns, rows): (u16, u16),
+) -> (Child, std::fs::File) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use rustix::termios::{Winsize, tcsetwinsize};
 
@@ -63,7 +75,7 @@ fn sized_pane(dir: &Path, endpoint: &str, (columns, rows): (u16, u16)) -> (Child
         .unwrap();
 
     let child = Command::new(env!("CARGO_BIN_EXE_rextile"))
-        .args(["pane", "--endpoint", endpoint, SESSION, BLOCK])
+        .args(["pane", "--endpoint", endpoint, session, block])
         .env("XDG_RUNTIME_DIR", dir)
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env_remove("SWAYSOCK")
@@ -224,6 +236,59 @@ async fn a_terminal_without_a_size_shows_its_pane() {
     assert!(shown.contains(SHOWN), "{shown:?}");
 }
 
+/// Rex refuses what is typed before the session is attached, and typing would then be stuck.
+#[tokio::test]
+async fn what_is_typed_while_a_pane_connects_waits_for_it() {
+    /// Long enough to type meanwhile.
+    const ATTACHING: Duration = Duration::from_millis(200);
+
+    let dir = scratch("typed-early");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let called = calls.clone();
+    let slow = move |method: &str, payload: &Value| {
+        if method == "session.attach" {
+            std::thread::sleep(ATTACHING);
+        }
+        let called_on = payload["method"]
+            .as_str()
+            .filter(|_| method == "block.method");
+        called
+            .lock()
+            .unwrap()
+            .push(called_on.unwrap_or(method).to_string());
+        answer(method, payload)
+    };
+    let endpoint = fake_rex_streaming(&dir, slow, |_| Play::Hold(SHELL.to_vec()));
+    let (_child, screen) = pane(&dir, &endpoint);
+    // Unread, what the pane writes would hold it up.
+    let _written = Written::by(screen.try_clone().unwrap());
+    let typing = std::thread::spawn({
+        let calls = calls.clone();
+        move || {
+            use std::io::Write;
+
+            let (mut screen, started) = (screen, Instant::now());
+            while started.elapsed() < PATIENCE {
+                screen.write_all(b"x").unwrap();
+                if calls.lock().unwrap().iter().any(|call| call == "write") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    until("a key to arrive", || typing.is_finished()).await;
+    typing.join().unwrap();
+
+    let calls = calls.lock().unwrap();
+    let nth = |name: &str| calls.iter().position(|call| call == name);
+    let (attached, typed) = (nth("session.attach"), nth("write"));
+    assert!(attached.is_some() && typed.is_some(), "{calls:?}");
+    // The pane's next call, once attached.
+    let claimed = nth("session.own_block");
+    assert!(claimed.is_some() && claimed < typed, "{calls:?}");
+}
+
 /// A view of the destination, whose tab shows `block`.
 fn view(block: Option<&str>) -> Value {
     let blocks = block.map(|id| json!({"block_id": id, "label": "shell", "creator_name": ""}));
@@ -263,4 +328,241 @@ async fn a_moving_tab_is_followed_before_it_has_arrived() {
 
     let shown = shows(screen, ARRIVED).await;
     assert!(shown.contains(ARRIVED), "{shown:?}");
+}
+
+/// A throwaway Rex server, which ends with the test.
+struct Rex {
+    dir: PathBuf,
+    endpoint: String,
+    _server: Child,
+}
+
+impl Rex {
+    async fn start(name: &str) -> Self {
+        let dir = scratch(name);
+        let endpoint = format!("unix://{}", dir.join("rex.sock").display());
+        std::fs::write(dir.join("init.lua"), "").unwrap();
+        let server = Command::new("rex")
+            .args(["server", "run", "--listen", &endpoint, "--state-dir"])
+            .arg(dir.join("state"))
+            .arg("--config")
+            .arg(dir.join("init.lua"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let rex = Self {
+            dir,
+            endpoint,
+            _server: server,
+        };
+        until("rex to start", || rex.dir.join("rex.sock").exists()).await;
+        rex
+    }
+
+    async fn cli(&self, args: &[&str]) -> String {
+        let run = Command::new("rex")
+            .args(["-S", &self.endpoint, "--autostart=false"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(run.status.success(), "{args:?}: {run:?}");
+        String::from_utf8(run.stdout).unwrap().trim().to_string()
+    }
+
+    /// A session whose only pane runs `script`: its ID and the block's.
+    async fn running(&self, script: &str) -> (String, String) {
+        let new = ["new", "--shell=none", "--", "sh", "-c", script];
+        let session = self.cli(&new).await;
+        let of = json!({"session_id": session}).to_string();
+        let view = self.cli(&["api", "call", "session.view", &of]).await;
+        let view: Value = serde_json::from_str(&view).unwrap();
+        let block = view["windows"][0]["focused_block_id"].as_str();
+        let block = block.unwrap_or_else(|| panic!("no block in {view}"));
+        (session, block.to_string())
+    }
+}
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    until_within(PATIENCE, what, check).await;
+}
+
+async fn until_within(patience: Duration, what: &str, check: impl Fn() -> bool) {
+    let checked = async {
+        while !check() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(patience, checked).await.expect(what);
+}
+
+/// What a network does with what Rex sends over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Network {
+    Up,
+    /// Rex can't tell that what it sends is lost.
+    Losing,
+}
+
+/// Stands between a pane and Rex, as the network does.
+struct Between {
+    endpoint: String,
+    network: watch::Sender<Network>,
+    cuts: broadcast::Sender<()>,
+}
+
+impl Between {
+    fn start(rex: &Rex) -> Self {
+        let path = rex.dir.join("network.sock");
+        let endpoint = format!("unix://{}", path.display());
+        let (listener, server) = (UnixListener::bind(path).unwrap(), rex.dir.join("rex.sock"));
+        let (network, state) = watch::channel(Network::Up);
+        let (cuts, _) = broadcast::channel(1);
+        let cut = cuts.clone();
+        tokio::spawn(async move {
+            while let Ok((pane, _)) = listener.accept().await {
+                let rex = UnixStream::connect(&server).await.unwrap();
+                let (state, mut cut) = (state.clone(), cut.subscribe());
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = carry(pane, rex, state) => {}
+                        _ = cut.recv() => {}
+                    }
+                });
+            }
+        });
+        Self {
+            endpoint,
+            network,
+            cuts,
+        }
+    }
+
+    /// Ends every connection.
+    fn cut(&self) {
+        self.cuts.send(()).unwrap();
+    }
+}
+
+/// Until either end closes.
+async fn carry(pane: UnixStream, rex: UnixStream, network: watch::Receiver<Network>) {
+    let (mut from_pane, mut to_pane) = pane.into_split();
+    let (mut from_rex, mut to_rex) = rex.into_split();
+    let out = async {
+        let _ = tokio::io::copy(&mut from_pane, &mut to_rex).await;
+    };
+    let back = async {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = from_rex.read(&mut buffer).await {
+            if *network.borrow() == Network::Losing {
+                continue;
+            }
+            if to_pane.write_all(&buffer[..read]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = out => {}
+        () = back => {}
+    }
+}
+
+/// Everything that a pane has written, as it comes.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<u8>>>);
+
+impl Written {
+    fn by(mut screen: std::fs::File) -> Self {
+        let written = Self::default();
+        let more = written.0.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = screen.read(&mut buffer) {
+                more.lock().unwrap().extend_from_slice(&buffer[..read]);
+            }
+        });
+        written
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+
+    async fn has(&self, patience: Duration, text: &str) {
+        until_within(patience, text, || self.text().contains(text)).await;
+    }
+}
+
+/// The numbers after each `counted-`.
+fn counted(text: &str) -> Vec<u32> {
+    let digits = |rest: &str| {
+        let end = rest.find(|c: char| !c.is_ascii_digit());
+        rest[..end.unwrap_or(rest.len())].parse().ok()
+    };
+    text.split("counted-").skip(1).filter_map(digits).collect()
+}
+
+#[tokio::test]
+#[ignore = "needs rex; the rextile-rex check runs it"]
+async fn a_pane_outlasts_dropped_connections_with_nothing_lost() {
+    const COUNT: u32 = 1000;
+    /// Counting takes seconds, and many times that on a busy machine.
+    const COUNTING: Duration = Duration::from_secs(120);
+    /// Full reset: what a pane starts a repaint with.
+    const RESET: &str = "\x1bc";
+    const DISCONNECTED: &str = "[disconnected]";
+
+    let rex = Rex::start("dropped-connections").await;
+    let network = Between::start(&rex);
+    let go = rex.dir.join("go");
+    // Counts to 100, and on once told to.
+    let script = format!(
+        "for i in $(seq {COUNT}); do echo counted-$i; sleep 0.005; \
+         until [ $i != 100 ] || [ -e {} ]; do sleep 0.02; done; done; \
+         echo all-counted; exec sleep 1000",
+        go.display()
+    );
+    let (session, block) = rex.running(&script).await;
+    let (_child, screen) = pane_of(&rex.dir, &network.endpoint, (&session, &block), (100, 30));
+    let written = Written::by(screen);
+    written.has(COUNTING, "counted-100").await;
+    // For the pane to have told Rex how far it is.
+    sleep(Duration::from_secs(1)).await;
+
+    // Dropped while quiet, the stream resumes: what is written while away follows, once.
+    let before = written.text().len();
+    network.cut();
+    std::fs::write(go, "").unwrap();
+    written.has(COUNTING, "counted-200").await;
+    let text = written.text();
+    assert!(
+        text[before..].contains(DISCONNECTED),
+        "the drop went unseen"
+    );
+    assert!(!text[before..].contains(RESET), "repainted, not resumed");
+    let numbers = counted(&text);
+    // The last may have come in part.
+    let whole = &numbers[..numbers.len() - 1];
+    assert!(
+        whole.iter().copied().eq(1..=whole.len() as u32),
+        "{whole:?}"
+    );
+
+    // Dropped with output on its way, which Rex doesn't send again: repainted, whole.
+    network.network.send(Network::Losing).unwrap();
+    sleep(Duration::from_millis(500)).await;
+    network.cut();
+    network.network.send(Network::Up).unwrap();
+    written.has(COUNTING, "all-counted").await;
+    let text = written.text();
+    let repaint = text[before..]
+        .rfind(RESET)
+        .expect("resumed despite the loss");
+    let repainted = counted(&text[before + repaint..]);
+    assert!(repainted.iter().copied().eq(1..=COUNT), "{repainted:?}");
 }
