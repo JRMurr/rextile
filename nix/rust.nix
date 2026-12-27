@@ -56,6 +56,11 @@ let
         '';
         postInstall = "mkdir -p $lib/share && cp -r lua-* $lib/share/";
       };
+      # Its random order gives exr another hash each build, and crates of two builds, as CI's cache
+      # may hold, don't fit together.
+      crates.multiversion-macros.preConfigure = ''
+        substituteInPlace src/dispatcher.rs --replace-fail HashMap BTreeMap
+      '';
       crates.yeslogic-fontconfig-sys = {
         nativeBuildInputs = [ pkgs.pkg-config ];
         buildInputs = [ pkgs.fontconfig ];
