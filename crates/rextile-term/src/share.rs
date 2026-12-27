@@ -13,13 +13,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt},
-    sync::{mpsc, oneshot},
+    sync::mpsc,
 };
 
-/// How long the first may take to open a window. One that hangs mustn't keep others from opening.
+/// How long the first may take to get to a window. One that hangs mustn't keep others from opening.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 /// Between tries while the first is quitting.
 const RETRY: Duration = Duration::from_millis(20);
@@ -36,10 +36,41 @@ pub enum Turn {
     Done,
 }
 
-/// A window someone asks for, and where to say how it went. Dropping that has them ask again.
+/// A window someone asks for.
 pub struct Asked<T> {
-    pub window: T,
-    pub answer: oneshot::Sender<Answer>,
+    window: T,
+    asker: Asker,
+}
+
+impl<T> Asked<T> {
+    /// The window, for this process to open. `None` if its asker gave up, and opens it alone.
+    pub async fn take(mut self) -> Option<(T, Asker)> {
+        self.asker.tell(&Reply::Taken).await.ok()?;
+        Some((self.window, self.asker))
+    }
+}
+
+/// Who asked for a window. Dropped without an answer, they ask again.
+pub struct Asker(tokio::net::UnixStream);
+
+impl Asker {
+    pub async fn answer(mut self, answer: Answer) {
+        // Fails if it no longer waits.
+        let _ = self.tell(&Reply::Done(answer)).await;
+    }
+
+    async fn tell(&mut self, reply: &Reply) -> Result<()> {
+        self.0.write_all(&line(reply)?).await?;
+        Ok(())
+    }
+}
+
+/// What the first says of a window.
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    /// It opens now, and only there.
+    Taken,
+    Done(Answer),
 }
 
 /// Whether the window opened, or why not.
@@ -99,7 +130,8 @@ fn find(socket: &Path) -> Result<Found> {
     Ok(Found::Nobody(listener))
 }
 
-/// `None` if it closes without an answer.
+/// `None` if it closes without an answer. Out of patience only while the window isn't taken: after
+/// that, both would open it.
 fn ask(
     first: &mut UnixStream,
     window: &impl Serialize,
@@ -108,9 +140,21 @@ fn ask(
     first.set_read_timeout(Some(patience))?;
     first.write_all(&line(window)?)?;
 
-    let mut answer = String::new();
-    BufReader::new(first).read_line(&mut answer)?;
-    Ok(serde_json::from_str(&answer).ok())
+    let mut replies = BufReader::new(&*first);
+    let Some(Reply::Taken) = reply(&mut replies)? else {
+        return Ok(None);
+    };
+    first.set_read_timeout(None)?;
+    Ok(match reply(&mut replies)? {
+        Some(Reply::Done(answer)) => Some(answer),
+        _ => None,
+    })
+}
+
+fn reply(replies: &mut impl BufRead) -> std::io::Result<Option<Reply>> {
+    let mut reply = String::new();
+    replies.read_line(&mut reply)?;
+    Ok(serde_json::from_str(&reply).ok())
 }
 
 fn is_late(err: &std::io::Error) -> bool {
@@ -156,12 +200,8 @@ async fn serve<T: DeserializeOwned>(
     stream.read_line(&mut request).await?;
 
     let window = serde_json::from_str(&request)?;
-    let (answer, answered) = oneshot::channel();
-    let _ = asked.send(Asked { window, answer });
-    let Ok(answer) = answered.await else {
-        return Ok(());
-    };
-    stream.write_all(&line(&answer)?).await?;
+    let asker = Asker(stream.into_inner());
+    let _ = asked.send(Asked { window, asker });
     Ok(())
 }
 
@@ -183,7 +223,10 @@ mod tests {
     const LATE: Duration = Duration::from_millis(100);
 
     /// The first process, which answers each window with `answer`; `None` hangs up.
-    fn first(socket: &Path, answer: fn(u32) -> Option<Answer>) -> tokio::runtime::Runtime {
+    fn first(
+        socket: &Path,
+        answer: impl Fn(u32) -> Option<Answer> + Send + 'static,
+    ) -> tokio::runtime::Runtime {
         let Turn::First(listener) = enter(socket, &0, PATIENCE).unwrap() else {
             panic!("another is first");
         };
@@ -192,18 +235,26 @@ mod tests {
 
     fn serve_all(
         listener: UnixListener,
-        answer: fn(u32) -> Option<Answer>,
+        answer: impl Fn(u32) -> Option<Answer> + Send + 'static,
     ) -> tokio::runtime::Runtime {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
-        runtime.spawn(async move {
-            let mut windows = listen::<u32>(listener).unwrap();
-            while let Some(asked) = windows.recv().await {
-                if let Some(answer) = answer(asked.window) {
-                    let _ = asked.answer.send(answer);
+        let mut windows = {
+            let _entered = runtime.enter();
+            listen::<u32>(listener).unwrap()
+        };
+        // Windows open on a thread of their own, as in gpui: others can ask meanwhile.
+        let tokio = runtime.handle().clone();
+        std::thread::spawn(move || {
+            while let Some(asked) = windows.blocking_recv() {
+                let Some((window, asker)) = tokio.block_on(asked.take()) else {
+                    continue;
+                };
+                if let Some(answer) = answer(window) {
+                    tokio.block_on(asker.answer(answer));
                 }
             }
         });
@@ -259,6 +310,37 @@ mod tests {
         let _hung = enter(&socket, &0, PATIENCE).unwrap();
 
         assert!(matches!(enter(&socket, &1, LATE).unwrap(), Turn::Alone));
+    }
+
+    /// Else both open it.
+    #[test]
+    fn a_window_that_opens_alone_is_not_opened_by_the_first_too() {
+        let socket = scratch("share-late").join("s.sock");
+        let (opened, windows) = std::sync::mpsc::channel();
+        let _first = first(&socket, move |window| {
+            opened.send(window).unwrap();
+            sleep(5 * LATE);
+            Some(Ok(()))
+        });
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| enter(&socket, &1, PATIENCE).unwrap());
+            assert_eq!(windows.recv().unwrap(), 1);
+            assert!(matches!(enter(&socket, &2, LATE).unwrap(), Turn::Alone));
+        });
+        assert!(matches!(enter(&socket, &3, PATIENCE).unwrap(), Turn::Done));
+        assert_eq!(windows.try_iter().collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn a_window_the_first_is_slow_to_open_is_waited_for() {
+        let socket = scratch("share-slow").join("s.sock");
+        let _first = first(&socket, |_| {
+            sleep(5 * LATE);
+            Some(Ok(()))
+        });
+
+        assert!(matches!(enter(&socket, &1, LATE).unwrap(), Turn::Done));
     }
 
     #[hegel::test(test_cases = 20)]

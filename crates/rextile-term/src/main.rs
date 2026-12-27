@@ -110,12 +110,14 @@ fn main() -> Result<()> {
                 return;
             };
             while let Some(asked) = others.recv().await {
-                let opened = open(asked.window, &tokio, cx).await;
+                let Some((window, asker)) = asked.take().await else {
+                    continue;
+                };
+                let opened = open(window, &tokio, cx).await;
                 if quitting.get() {
                     return;
                 }
-                // Fails if it no longer waits.
-                let _ = asked.answer.send(opened.map_err(|err| format!("{err:#}")));
+                asker.answer(opened.map_err(|err| format!("{err:#}"))).await;
             }
         })
         .detach();
