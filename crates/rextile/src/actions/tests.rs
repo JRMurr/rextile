@@ -4,7 +4,7 @@ use hegel::generators::{integers, sampled_from, vecs};
 use super::*;
 use crate::listing::tests::{session, tab};
 use crate::listing::{ForwardEntry, HostEntry};
-use rextile_pane::ipc::Listener;
+use rextile_pane::ipc::{Listener, Native};
 
 const ATTIC: &str = "attic";
 /// Input as a person might type it.
@@ -424,5 +424,51 @@ fn a_custom_action_runs_by_name_on_its_server() {
     for action in run {
         let argv = argv(action);
         assert!(crate::Cli::try_parse_from(&argv).is_ok(), "{argv:?}");
+    }
+}
+
+fn native(tab: Option<&str>, last: Option<&str>) -> Native {
+    Native {
+        window: "0xf".into(),
+        class: "firefox".into(),
+        tab: tab.map(String::from),
+        last: last.map(String::from),
+    }
+}
+
+#[test]
+fn a_window_goes_to_any_other_tab_or_out_the_last_shown_first() {
+    let tabs = ["window:1", "window:2", "window:3"].map(|id| tab(id, id, vec![]));
+    let listing = listing(vec![session("work", None, tabs.to_vec())]);
+    let commands = |native: &Native| -> Vec<String> {
+        let sends = sends(&listing, native).into_iter();
+        sends.map(|a| a.command.join(" ")).collect()
+    };
+
+    assert_eq!(
+        commands(&native(None, Some("window:3"))),
+        [
+            "send --window=0xf -- window:3",
+            "send --window=0xf -- window:1",
+            "send --window=0xf -- window:2",
+        ]
+    );
+    assert_eq!(
+        commands(&native(Some("window:3"), Some("window:3"))),
+        [
+            "send --window=0xf --out",
+            "send --window=0xf -- window:1",
+            "send --window=0xf -- window:2",
+        ]
+    );
+}
+
+#[hegel::test]
+fn every_send_runs_as_a_command_the_cli_takes(tc: hegel::TestCase) {
+    let listing = draw_listing(&tc);
+    for action in sends(&listing, &native(Some("window:0"), None)) {
+        let argv = argv(&action);
+        let cli = crate::Cli::try_parse_from(&argv);
+        assert!(cli.is_ok(), "{argv:?}");
     }
 }

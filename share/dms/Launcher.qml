@@ -21,8 +21,9 @@ Scope {
     // Above DMS's own scores, so that the order here stands.
     readonly property int topScore: 1000
 
-    // Those that lists offer.
-    readonly property var actions: rextile.actions.filter(a => a.listed)
+    readonly property string sendId: "send"
+    // Those that lists offer. Not to send the window that was focused some time ago.
+    readonly property var actions: rextile.actions.filter(a => a.listed && !(rextile.stale && a.id === root.sendId))
 
     // After a first Enter, the one action to show while the filter is still `filter`: one asking
     // first, or one asking for input.
@@ -131,12 +132,17 @@ Scope {
         rextile.run(action, input ?? "");
     }
 
-    // Escape, or a click elsewhere, forgets what was asked.
+    // Opened with a query, it needs the actions too. Escape, or a click elsewhere, forgets what was
+    // asked.
     Connections {
         target: PopoutService.dankLauncherV2Modal
 
         function onSpotlightOpenChanged() {
-            if (!PopoutService.dankLauncherV2Modal.spotlightOpen && !root.reopening)
+            if (root.reopening)
+                return;
+            if (PopoutService.dankLauncherV2Modal.spotlightOpen)
+                rextile.refresh();
+            else
                 root.armed = null;
         }
     }

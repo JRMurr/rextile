@@ -207,7 +207,7 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
-| `rextile send [target]` | Moves the focused window of another program into a tab, and shows it there; without a target, picks the tab in rofi, or takes the window back out |
+| `rextile send [target]` | Moves the focused window of another program into a tab, and shows it there, or with `--out` back out; without a target, picks in rofi |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile float` | Floats the focused pane over its tab, or puts it back in the layout |
 | `rextile zoom` | Has the focused pane fill its tab, or puts it back; on Hyprland only |

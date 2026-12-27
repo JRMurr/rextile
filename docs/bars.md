@@ -31,6 +31,9 @@ It also adds a launcher mode: type `rx` in DMS's launcher, or bind
 filter, and text after a `:` is the input, as in `rx new session : notes` or
 `rx add host : studio studio.tail1234.ts.net`. What ends programs asks first: Enter again.
 
+To send another program's window to a tab from it, in place of rofi, bind
+`dms ipc call spotlight openQuery "rx send "`. In the popout, right-click the tab.
+
 ## Other bars and shells
 
 [ipc.md](ipc.md) describes the state, the actions and the events in full.

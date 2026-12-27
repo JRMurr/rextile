@@ -82,6 +82,9 @@ another at each change.
   something.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,
   such as `new-session`, whose `host` matches a header row's.
+- `send` moves the focused window of another program into the tab `target`, or out of it. There is
+  none while a pane has the focus. The command names the window, so list the actions again each time
+  a menu opens.
 - `run` is an action from Rex's config, with its own title as `label`.
 - `icon` is a Material Symbols name.
 - A list of every action, such as a launcher, shows only those with `listed`: what changes a

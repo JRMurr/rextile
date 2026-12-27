@@ -152,9 +152,12 @@ impl Daemon {
             }
             Ok(Request::Actions) => {
                 let (listing, ports, customs) = (self.listing(), self.ports(), self.customs());
+                // Now: the focus can move on while the ports come. Without such a window, none.
+                let native = self.native().await.ok();
                 tokio::spawn(async move {
                     let (ports, customs) = tokio::join!(ports, customs);
-                    let actions = actions::of(&listing, &ports, &customs);
+                    let mut actions = actions::of(&listing, &ports, &customs);
+                    actions.extend(native.iter().flat_map(|n| actions::sends(&listing, n)));
                     answer(&mut write, Ok(json!(actions))).await
                 });
                 return Ok(());
@@ -186,7 +189,7 @@ impl Daemon {
             Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
             Request::Back => self.back().await,
-            Request::Native => self.native().await,
+            Request::Native => Ok(json!(self.native().await?)),
             Request::Send(send) => self.send(send).await,
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,

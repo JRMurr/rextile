@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::listing::{Listing, MinimizedEntry, SessionEntry, TabEntry, unnamed};
-use rextile_pane::ipc::ListedPort;
+use rextile_pane::ipc::{ListedPort, Native};
 
 /// Marks a host that can't be reached.
 const AWAY: &str = "away";
@@ -141,6 +141,41 @@ pub fn of(listing: &Listing, ports: &[ListedPort], customs: &[CustomAction]) -> 
         });
     }
     actions
+}
+
+/// Moving a window of another program out of its tab, or to any other, the last shown first.
+pub fn sends(listing: &Listing, native: &Native) -> Vec<Action> {
+    let sessions = listing.sessions.iter();
+    let tabs = sessions.flat_map(|s| s.windows.iter().map(move |tab| (s, tab)));
+    let (own, mut others): (Vec<_>, Vec<_>) =
+        tabs.partition(|(_, tab)| native.tab.as_ref() == Some(&tab.window_id));
+    others.sort_by_key(|(_, tab)| native.last.as_ref() != Some(&tab.window_id));
+
+    // By its address: a launcher has the focus by then.
+    let window = format!("--window={}", native.window);
+    let send = |detail: String, tab: &TabEntry, to: &[&str]| {
+        let mut command = args(["send", &window]);
+        command.extend(to.iter().map(|arg| arg.to_string()));
+        Action {
+            detail: Some(detail),
+            ..Action::new("send", "Send window", "move_to_inbox", command)
+        }
+        .on(&tab.window_id, native.class.clone())
+    };
+
+    let out = own.into_iter().map(|(session, tab)| {
+        let detail = format!("out of {}", tab_name(session, tab));
+        send(detail, tab, &["--out"])
+    });
+    let into = others.into_iter().map(|(session, tab)| Action {
+        shows: true,
+        ..send(
+            format!("to {}", tab_name(session, tab)),
+            tab,
+            &["--", &tab.window_id],
+        )
+    });
+    out.chain(into).collect()
 }
 
 impl Action {

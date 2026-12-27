@@ -85,6 +85,8 @@ pub enum Request {
 pub struct Native {
     /// Its address, as the window manager has it.
     pub window: String,
+    /// What its program calls itself.
+    pub class: String,
     /// The tab it is in, if any.
     pub tab: Option<String>,
     /// The tab shown last, if it is still there.

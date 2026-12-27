@@ -451,6 +451,7 @@ fn restores_a_minimized_pane() {
 fn native(tab: Option<&str>, last: Option<&str>) -> Native {
     Native {
         window: "0xf".into(),
+        class: "firefox".into(),
         tab: tab.map(str::to_string),
         last: last.map(str::to_string),
     }

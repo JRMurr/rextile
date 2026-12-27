@@ -107,6 +107,12 @@ enum Command {
         /// A session, for its active tab, or a tab by ID; without one, pick in rofi, or the
         /// configured picker, which also offers to take the window out of its tab.
         target: Option<String>,
+        /// Take it out of its tab.
+        #[arg(long, conflicts_with = "target")]
+        out: bool,
+        /// Another window than the focused one, by the address `rextile actions` gives.
+        #[arg(long)]
+        window: Option<String>,
     },
     /// Close the focused pane's block. Its program ends 5 minutes later, unless `undo-close`
     /// brings it back.
@@ -208,18 +214,27 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
         Command::Back => Request::Back,
-        Command::Send { target: None } => {
-            let mut picker = menu::Picker::find(cli.config.as_deref()).await?;
-            return menu::send(&mut picker).await;
-        }
         Command::Send {
-            target: Some(target),
+            target,
+            out,
+            window,
         } => {
-            let native: Native = serde_json::from_value(ipc::send(&Request::Native).await?)?;
-            Request::Send(SendWindow {
-                window: native.window,
-                to: Place::Tab(target),
-            })
+            let to = match target {
+                Some(target) => Place::Tab(target),
+                None if out => Place::Out,
+                None => {
+                    let mut picker = menu::Picker::find(cli.config.as_deref()).await?;
+                    return menu::send(&mut picker).await;
+                }
+            };
+            let window = match window {
+                Some(window) => window,
+                None => {
+                    let native = ipc::send(&Request::Native).await?;
+                    serde_json::from_value::<Native>(native)?.window
+                }
+            };
+            Request::Send(SendWindow { window, to })
         }
         Command::Close => Request::Close,
         Command::UndoClose => Request::UndoClose,

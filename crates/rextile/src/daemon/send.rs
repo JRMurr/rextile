@@ -1,7 +1,7 @@
 //! Windows of other programs in a Rex tab, sent there and back by hand. Rex isn't told of them.
 
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Daemon;
 use crate::model::class_block;
@@ -9,7 +9,7 @@ use rextile_pane::ipc::{Native, Place, SendWindow};
 
 impl Daemon {
     /// The focused window, if it isn't a pane, and where it may go.
-    pub(super) async fn native(&self) -> Result<Value> {
+    pub(super) async fn native(&self) -> Result<Native> {
         let window = self.wm.focused().await?.context("no focused window")?;
         ensure!(
             class_block(&window.class).is_none(),
@@ -17,11 +17,12 @@ impl Daemon {
         );
 
         let tab_at = |name: &str| self.sessions.at(name).map(|(_, tab)| tab.id.clone());
-        Ok(json!(Native {
+        Ok(Native {
             window: window.address,
+            class: window.class,
             tab: window.hidden.as_deref().and_then(tab_at),
             last: self.last.get().and_then(tab_at),
-        }))
+        })
     }
 
     /// Move a window that isn't a pane into a tab or out of it, and focus it there.

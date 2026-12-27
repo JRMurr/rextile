@@ -22,6 +22,8 @@ Scope {
     // `actions --json`'s, and the text it came as.
     property var actions: []
     property string fetched: ""
+    // Whether newer actions are on their way.
+    property bool stale: false
     property string actedOn: ""
 
     onActingChanged: {
@@ -31,6 +33,7 @@ Scope {
 
     // Asked while an answer is on its way, asks again after it: that one may be out of date.
     function refresh() {
+        stale = true;
         actionsQuery.again = actionsQuery.running;
         actionsQuery.running = true;
     }
@@ -85,6 +88,7 @@ Scope {
     }
 
     function load(text) {
+        root.stale = actionsQuery.again;
         if (text === root.fetched)
             return;
         root.fetched = text;

@@ -671,6 +671,61 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: "scratchpad" not in sessions(), "the session to go")
           wait_for(lambda: launcher() is None, "the launcher to close")
 
+      with subtest("the launcher sends another program's window to a tab and back"):
+          def windows():
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              return {c["class"]: c["workspace"]["name"] for c in clients}
+
+          def focused():
+              return json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class")
+
+          def open_window(name):
+              machine.succeed(f"as-user systemd-run --user --unit={name} -E WAYLAND_DISPLAY ${pkgs.foot}/bin/foot --app-id {name}")
+              wait_for(lambda: focused() == name, "the window", 30)
+
+          def open_sends():
+              point(*AWAY)
+              wait_for(lambda: popout() is None, "the popout to close")
+              machine.succeed("as-user dms ipc call spotlight openQuery 'rx send '")
+              wait_for(launcher, "the launcher")
+              time.sleep(2)
+
+          current = overview()["current"]
+          if current:
+              rextile(f"hide {current['target']}")
+          open_window("first")
+          open_window("second")
+          regular = windows()["second"]
+          home = "special:" + tab("agent")["workspace"]
+
+          open_sends()
+          machine.screenshot("launcher-send")
+          type_in_launcher("agent")
+          enter()
+          wait_for(lambda: windows()["second"] == home, "the window in the tab")
+          wait_for(lambda: tab("agent")["shown"] and focused() == "second", "it to show with the focus")
+          assert windows()["first"] == regular, windows()
+
+          # Out comes first, for the window focused now rather than at the last opening.
+          open_sends()
+          machine.screenshot("launcher-send-out")
+          enter()
+          wait_for(lambda: windows()["second"] == regular, "the window outside")
+
+          machine.succeed("as-user systemctl --user stop second")
+          wait_for(lambda: focused() == "first", "the other window to have the focus")
+          # At once, before newer actions can have come.
+          machine.succeed("as-user dms ipc call spotlight openQuery 'rx send agent'")
+
+          def pressed():
+              if launcher():
+                  machine.send_key("ret")
+              return windows()["first"] == home
+
+          wait_for(pressed, "the other window in the tab")
+          machine.succeed("as-user systemctl --user stop first")
+          wait_for(lambda: "first" not in windows(), "it to close")
+
       with subtest("the widget's IPC toggles the popout, for a key"):
           point(*AWAY)
           wait_for(lambda: popout() is None, "the popout to close")

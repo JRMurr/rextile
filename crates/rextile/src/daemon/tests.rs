@@ -1,6 +1,7 @@
 use super::closing::LIMIT;
 use super::endings::MOST_ENDS;
 use super::rig::{BLOCK, Clock, Rig, SESSION, TAB, one_session};
+use crate::actions::Action;
 use crate::model::Programs;
 use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
@@ -1440,6 +1441,26 @@ async fn another_program_s_window_goes_into_a_tab_and_out() {
     send_native(Place::Out).await;
     assert_eq!(rig.wm.classes(&home), BTreeSet::from([block_class(BLOCK)]));
     assert_eq!(rig.wm.focused_class().as_deref(), Some(FIREFOX));
+}
+
+#[tokio::test]
+async fn sending_is_an_action_only_with_another_program_s_window_focused() {
+    let rig = Rig::start("send-action", one_session).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    let sends = async || {
+        let actions = send(&Request::Actions).await.unwrap();
+        let actions: Vec<Action> = serde_json::from_value(actions).unwrap();
+        let sends = actions.into_iter().filter(|a| a.id == "send");
+        sends.map(|a| a.target).collect::<Vec<_>>()
+    };
+
+    assert_eq!(sends().await, []);
+    rig.wm.focus(Some(FIREFOX));
+    assert_eq!(sends().await, [Some(TAB.to_string())]);
+
+    send(&Request::Show(TAB.into())).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+    assert_eq!(sends().await, []);
 }
 
 #[tokio::test]
