@@ -1,0 +1,312 @@
+# What the daemon does alike on every window manager. A file beside this one gives, for each:
+#   windows()             each open window, a Window, by its class or app ID
+#   outputs()             each output's tab on screen, or None, and whether it has the focus
+#   focus(window)         as its user does
+#   take_out(window)      to a workspace that is no tab, focused there
+#   launch(command)       a program of the user's own
+#   add_output(), remove_output(name), focus_output(name)
+SHELF = "rex-minimized"
+SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
+NEAR = 0.03
+
+
+def split(direction, before, after, ratio=0.5):
+    return {"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}}
+
+
+def panes():
+    return {w: at for w, at in windows().items() if w and w.startswith("dev.rextile.b")}
+
+
+def pane(block):
+    return panes().get(block_class(block))
+
+
+def wait_panes(count):
+    wait_for(lambda: len(panes()) == count, f"{count} panes", 60)
+
+
+def on_screen():
+    """The tab on the focused output."""
+    return next(tab for tab, focused in outputs().values() if focused)
+
+
+def tab(label):
+    return listed(label)["windows"][0]
+
+
+def home(label):
+    return tab(label)["workspace"]
+
+
+def blocks(label):
+    return [b["block_id"] for b in tab(label)["blocks"]]
+
+
+def new(label, layout=SHELL):
+    """A session with one tab; its ID, as Rex takes it."""
+    rex_call("session.create", {"label": label, "initial_windows": [{"layout": layout}]})
+    wait_for(lambda: listed(label), f"the session {label}")
+    return {"session_id": session_id(label)}
+
+
+def near(a, b):
+    return all(abs(x - y) < NEAR for x, y in zip(a, b))
+
+
+def apart(a, b):
+    """Whether two areas share no more than a border."""
+    overlap = [min(a[i] + a[i + 2], b[i] + b[i + 2]) - max(a[i], b[i]) for i in (0, 1)]
+    return min(overlap) < NEAR
+
+
+def wait_focus(block, why):
+    wait_for(lambda: (at := pane(block)) and at.focused, f"{why} to take the focus", 30)
+
+
+def wait_float(block, area, why):
+    wait_for(lambda: (at := pane(block)) and at.floats and near(at.area, area), why, 60)
+
+
+def tiled_layout(label):
+    view = rex_call("session.view", {"session_id": session_id(label)})
+    return next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"]
+
+
+def areas(node, x=0.0, y=0.0, width=1.0, height=1.0):
+    """Where Rex's tree puts each block, as shares of the tab."""
+    if "block_id" in node:
+        return {node["block_id"]: (x, y, width, height)}
+    split, ratio = node["split"], node["split"]["ratio"]
+    if split["direction"] == "horizontal":
+        cut = width * ratio
+        return areas(split["before"], x, y, cut, height) | areas(split["after"], x + cut, y, width - cut, height)
+    cut = height * ratio
+    return areas(split["before"], x, y, width, cut) | areas(split["after"], x, y + cut, width, height - cut)
+
+
+def wait_laid_out(label):
+    """Until each window is where Rex has its block."""
+
+    def same():
+        open_ = panes()
+        wanted = areas(tiled_layout(label)).items()
+        return all((at := open_.get(block_class(b))) and not at.floats and near(at.area, area) for b, area in wanted)
+
+    try:
+        wait_for(same, f"{label} to be laid out", 30)
+    except AssertionError:
+        print("Rex:", areas(tiled_layout(label)), "windows:", panes())
+        raise
+
+
+start_session()
+machine.succeed("as-user systemctl --user start rextile")
+wait_for_daemon()
+
+work = new("work")
+[first] = blocks("work")
+
+with subtest("a session's panes open only once it is shown, focused"):
+    assert panes() == {}, panes()
+    rextile("toggle work")
+    wait_panes(1)
+    wait_focus(first, "the pane")
+    assert pane(first).tab == on_screen() == home("work"), (panes(), outputs())
+
+with subtest("toggle hides a tab and keeps its windows, and brings back the last one"):
+    rextile("toggle work")
+    assert on_screen() is None, outputs()
+    assert len(panes()) == 1, panes()
+    rextile("toggle")
+    assert on_screen() == home("work"), outputs()
+
+with subtest("a split in a hidden tab opens there, leaving the screen be"):
+    rextile("hide work")
+    launch("foot --app-id notes")
+    wait_for(lambda: (notes := windows().get("notes")) and notes.focused, "a window of the user's own", 30)
+    rex(f"split -b {first}")
+    wait_panes(2)
+    assert all(at.tab == home("work") for at in panes().values()), panes()
+    assert windows()["notes"].focused and on_screen() is None, (windows(), outputs())
+
+with subtest("a restarted daemon adopts windows instead of spawning more"):
+    opened = {at.id for at in panes().values()}
+    machine.succeed("as-user systemctl --user restart rextile")
+    wait_for(lambda: listed("work"), "the daemon to be back", 30)
+    time.sleep(3 * SLOW)
+    assert {at.id for at in panes().values()} == opened, panes()
+
+with subtest("a pane takes its block back when it gains focus"):
+
+    def owner(block):
+        return rex_call("com.superlogical.terminal.size", work | {"block_id": block, "args": {}})["owner"]
+
+    rextile("show work")
+    second = next(b for b in blocks("work") if b != first)
+    focus(block_class(second))
+    wait_focus(second, "the pane")
+    machine.succeed(f"as-user systemd-run --user --unit=holder {HOLD_BLOCKS} {session_id('work')} /tmp/holder-id")
+    machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * PATIENCE)
+    holder = machine.succeed("cat /tmp/holder-id")
+    assert owner(first) == owner(second) == holder, (owner(first), owner(second))
+    focus(block_class(first))
+    wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
+    assert owner(second) == holder, owner(second)
+    machine.succeed("as-user systemctl --user stop holder")
+
+with subtest("a program's end closes its window, and split and close act on the focused pane"):
+    rex(f"send -b {second} --submit exit")
+    wait_panes(1)
+    wait_focus(first, "the pane left")
+    rextile("split down")
+    wait_panes(2)
+    third = next(b for b in blocks("work") if b != first)
+    wait_focus(third, "the new pane")
+    wait_laid_out("work")
+    rextile("close")
+    wait_panes(1)
+    assert blocks("work") == [first], blocks("work")
+    rextile("undo-close")
+    wait_panes(2)
+    assert blocks("work") == [first, third], blocks("work")
+
+with subtest("a session opens in Rex's arrangement, and follows it, hidden too"):
+    mirrored = new("mirrored", split("horizontal", SHELL, split("vertical", SHELL, SHELL), 0.3))
+    left, top, bottom = blocks("mirrored")
+    rextile("show mirrored")
+    wait_panes(5)
+    wait_laid_out("mirrored")
+    machine.screenshot("mirrored")
+
+    rex_call("session.resize_pane", mirrored | {
+        "direction": "horizontal", "before_block_id": left, "after_block_id": top, "ratio": 0.6125,
+    })
+    wait_laid_out("mirrored")
+    rextile("hide mirrored")
+    rex_call("session.swap_blocks", mirrored | {"block_id": left, "other_block_id": bottom})
+    time.sleep(1 * SLOW)
+    assert on_screen() is None, outputs()
+    # Hyprland arranges no hidden tab.
+    rextile("show mirrored")
+    wait_laid_out("mirrored")
+
+with subtest("back returns a pane moved to another workspace to its tab, shown"):
+    rextile("show mirrored")
+    wait_for(lambda: pane(left).tab == home("mirrored"), "the pane at home")
+    take_out(block_class(left))
+    wait_for(lambda: pane(left).tab is None and pane(left).focused, "the pane to stray")
+    rextile("back")
+    wait_for(lambda: pane(left).tab == home("mirrored") and pane(left).focused, "the pane to be back")
+    assert on_screen() == home("mirrored"), outputs()
+    wait_laid_out("mirrored")
+    rextile("kill mirrored")
+    wait_panes(2)
+
+with subtest("a block floated in Rex floats where Rex has it, minimizes, and tiles again"):
+    floats = new("floats", split("horizontal", SHELL, SHELL))
+    stays, floated = blocks("floats")
+    rextile("show floats")
+    wait_panes(4)
+    wait_laid_out("floats")
+    window = pane(floated).id
+    rex_call("session.float_block", floats | {"block_id": floated, "bounds": [0.2, 0.2, 0.5, 0.5]})
+    wait_float(floated, [0.2, 0.2, 0.5, 0.5], "the block to float")
+    wait_laid_out("floats")
+
+    layer = rex_call("session.new_layer", floats | {"bounds": [0.4, 0.4, 0.5, 0.4], "layout": SHELL})
+    [front] = layer["block_ids"]
+    wait_float(front, [0.4, 0.4, 0.5, 0.4], "the new layer")
+    rextile("hide floats")
+    rex_call("session.resize_layer", floats | {"layer_id": layer["layer_id"], "bounds": [0.0, 0.5, 0.5, 0.4]})
+    wait_float(front, [0.0, 0.5, 0.5, 0.4], "the layer to move, hidden")
+    assert pane(front).tab == home("floats") and on_screen() is None, (panes(), outputs())
+    rextile("show floats")
+    rex_call("session.close_layer", floats | {"layer_id": layer["layer_id"]})
+    wait_for(lambda: pane(front) is None, "the layer to close")
+
+    focus(block_class(floated))
+    wait_focus(floated, "the floating pane")
+    rextile("minimize")
+    wait_for(lambda: pane(floated).tab == SHELF and not pane(floated).focused, "it to minimize")
+    assert on_screen() == home("floats"), outputs()
+    rextile("restore")
+    wait_float(floated, [0.2, 0.2, 0.5, 0.5], "it to be where it was")
+    wait_focus(floated, "it")
+    assert pane(floated).id == window, "a new window"
+
+    rex_call("session.move_block", floats | {
+        "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
+    })
+    wait_laid_out("floats")
+    rextile("kill floats")
+    wait_panes(2)
+
+with subtest("a window of another program goes into a tab and out, and outlives the tab"):
+    new("guest")
+    rextile("show guest")
+    wait_panes(3)
+    wait_focus(blocks("guest")[0], "its pane")
+    rextile("hide guest")
+    launch("foot --app-id native")
+    wait_for(lambda: (native := windows().get("native")) and native.focused, "the window", 30)
+
+    menu("guest", command="send")
+    wait_for(lambda: windows()["native"].tab == home("guest") and windows()["native"].focused, "it to go in")
+    assert on_screen() == home("guest"), outputs()
+    [guest] = blocks("guest")
+    wait_for(lambda: apart(windows()["native"].area, pane(guest).area), "it to be beside the pane")
+    menu("Out of this tab", command="send")
+    wait_for(lambda: windows()["native"].tab is None and windows()["native"].focused, "it to come out")
+    assert on_screen() is None, outputs()
+
+    rextile("send guest")
+    wait_for(lambda: windows()["native"].tab == home("guest"), "it to go in again")
+    rextile("kill guest")
+    wait_for(lambda: windows()["native"].tab is None, "it to come back")
+    wait_panes(2)
+
+with subtest("a tab on another output is focused, hidden and shown there"):
+    rextile("hide work")
+    [here] = outputs()
+    add_output()
+    wait_for(lambda: len(outputs()) == 2, "the second output")
+    [side] = [o for o in outputs() if o != here]
+
+    focus_output(side)
+    rextile("show work")
+    assert outputs() == {here: (None, False), side: (home("work"), True)}, outputs()
+    focus_output(here)
+    rextile("show work")
+    assert outputs() == {here: (None, False), side: (home("work"), True)}, outputs()
+    focus_output(here)
+    rextile("hide work")
+    assert outputs() == {here: (None, True), side: (None, False)}, outputs()
+
+    focus_output(side)
+    rextile("show work")
+    focus_output(here)
+    rextile("toggle work")
+    assert outputs() == {here: (None, True), side: (None, False)}, outputs()
+    rextile("toggle work")
+    assert outputs() == {here: (home("work"), True), side: (None, False)}, outputs()
+    remove_output(side)
+    wait_for(lambda: len(outputs()) == 1, "the second output to go")
+
+# rextile-term holds every pane in one process, which is never killed.
+if TERMINAL == "ghostty":
+    with subtest("a frozen terminal goes with its session"):
+        new("frozen")
+        [frozen] = blocks("frozen")
+        rextile("show frozen")
+        wait_for(lambda: pane(frozen), "the pane to freeze", 60)
+        machine.succeed(f"kill -STOP {pane(frozen).pid}")
+        rextile("kill frozen")
+        wait_for(lambda: pane(frozen) is None, "the frozen window to go", 20)
+        machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
+
+with subtest("killing the shown session leaves no windows, and gives the screen back"):
+    rextile("show work")
+    rextile("kill work")
+    wait_panes(0)
+    wait_for(lambda: on_screen() is None, "the user's workspace")

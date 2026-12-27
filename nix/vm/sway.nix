@@ -1,4 +1,4 @@
-# NixOS VM test: the daemon under sway, with a terminal and a Rex server in QEMU. Run with
+# NixOS VM test: what the daemon does on sway alone, beyond common.nix. Run with
 # `nix build .#checks.x86_64-linux.vm-sway -L`.
 {
   pkgs,
@@ -130,36 +130,10 @@ pkgs.testers.runNixOSTest {
     new("work")
     work = tab("work")["workspace"]
     [first] = blocks("work")
-
-    with subtest("a session's panes open only once it is shown, focused"):
-        assert panes() == {}, panes()
-        assert on_screen() == MAIN, visible()
-        rextile("toggle work")
-        assert on_screen() == work, visible()
-        wait_for(lambda: panes() == {block_class(first): (work, True)}, "the focused pane", 30)
-        machine.screenshot("shown")
-
-    with subtest("toggle goes back to the workspace the tab replaced, and brings the tab back"):
-        rextile("toggle work")
-        assert on_screen() == MAIN, visible()
-        assert len(panes()) == 1, panes()
-        rextile("toggle")
-        assert on_screen() == work, visible()
-
-    with subtest("a split in a hidden tab opens there, leaving the screen be"):
-        rextile("hide work")
-        sway("exec foot --app-id notes")
-        wait_for(lambda: windows().get("notes") == (MAIN, True), "a window of the user's own")
-        rex(f"split -b {first}")
-        wait_panes(2)
-        assert all(workspace == work for workspace, _ in panes().values()), panes()
-        assert windows()["notes"] == (MAIN, True), windows()
-
-    with subtest("a restarted daemon adopts windows instead of spawning more"):
-        machine.succeed("as-user systemctl --user restart rextile")
-        machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * PATIENCE)
-        time.sleep(3 * SLOW)
-        assert len(panes()) == 2, panes()
+    rextile("show work")
+    wait_panes(1)
+    rex(f"split -b {first}")
+    wait_panes(2)
 
     with subtest("a tab switched to by hand is the last one shown, with its windows"):
         new("byhand")
@@ -171,40 +145,6 @@ pkgs.testers.runNixOSTest {
         rextile("toggle")
         assert on_screen() == MAIN, visible()
         rextile("kill byhand")
-        wait_panes(2)
-
-    with subtest("a pane takes its block back when it gains focus"):
-        def owner(block):
-            args = {"session_id": session_id("work"), "block_id": block, "args": {}}
-            return json.loads(rex(f"api call com.superlogical.terminal.size '{json.dumps(args)}'"))["owner"]
-
-        rextile("show work")
-        second = next(b for b in blocks("work") if b != first)
-        sway(f'[app_id="{block_class(second)}"] focus')
-        machine.succeed(
-            "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
-            f"${base.runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
-        )
-        machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * PATIENCE)
-        holder = machine.succeed("cat /tmp/holder-id")
-        assert owner(first) == holder and owner(second) == holder, (owner(first), owner(second))
-
-        sway(f'[app_id="{block_class(first)}"] focus')
-        wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
-        assert owner(second) == holder, owner(second)
-        machine.succeed("as-user systemctl --user stop holder")
-        sway(f'[app_id="{block_class(second)}"] focus')
-
-    with subtest("a program's end closes its window, and split and close act on the focused pane"):
-        rex(f"send -b {second} --submit exit")
-        wait_panes(1)
-        rextile("split down")
-        wait_panes(2)
-        third = next(b for b in blocks("work") if b != first)
-        wait_for(lambda: panes()[block_class(third)][1], "the new pane to take focus")
-        rextile("close")
-        wait_panes(1)
-        rextile("undo-close")
         wait_panes(2)
 
     def rex_tree(label):
@@ -480,16 +420,6 @@ pkgs.testers.runNixOSTest {
         sway(f"workspace {MAIN}")
         rextile("show mirrored")
 
-    with subtest("back returns a pane moved to another workspace"):
-        stray = block_class(blocks("mirrored")[0])
-        sway(f'[app_id="{stray}"] focus')
-        sway(f"move container to workspace {MAIN}; workspace {MAIN}; [app_id=\"{stray}\"] focus")
-        wait_for(lambda: windows()[stray] == (MAIN, True), "the stray pane")
-        rextile("back")
-        home = tab("mirrored")["workspace"]
-        wait_for(lambda: panes()[stray] == (home, True), "the pane to be back")
-        laid_out("mirrored")
-
     # QEMU's pointer is a tablet, which has positions only, each from 0 to this.
     TABLET_MAX = 0x7FFF
 
@@ -580,50 +510,6 @@ pkgs.testers.runNixOSTest {
         sway("[app_id=native] kill")
         wait_for(lambda: native() is None, "it to close")
         rextile("show work")
-
-    with subtest("a tab on another output is focused, hidden and shown there"):
-        [here] = visible()
-        rextile("hide work")
-        sway("create_output")
-        wait_for(lambda: len(visible()) == 2, "the second output")
-        [side] = [o for o in visible() if o != here]
-        sway(f"focus output {side}")
-        sway("workspace side")
-
-        rextile("show work")
-        assert visible() == {here: (MAIN, False), side: (work, True)}, visible()
-        sway(f"focus output {here}")
-        rextile("show work")
-        assert visible() == {here: (MAIN, False), side: (work, True)}, visible()
-        sway(f"focus output {here}")
-        rextile("toggle work")
-        assert visible() == {here: (MAIN, True), side: ("side", False)}, visible()
-        rextile("toggle work")
-        assert visible() == {here: (work, True), side: ("side", False)}, visible()
-        sway(f"output {side} unplug")
-        wait_for(lambda: len(visible()) == 1, "the second output to go")
-
-    # rextile-term holds every pane in one process, which is never killed.
-    if "${terminal}" == "ghostty":
-        with subtest("a frozen terminal goes with its session"):
-            new("frozen")
-            rextile("show frozen")
-            [frozen] = [block_class(b) for b in blocks("frozen")]
-            wait_for(lambda: frozen in panes(), "the pane to freeze")
-            pid = json.loads(machine.succeed(
-                f"as-user swaymsg -r -t get_tree | jq '.. | objects | select(.app_id? == \"{frozen}\") | .pid'"
-            ))
-            machine.succeed(f"kill -STOP {pid}")
-            rextile("kill frozen")
-            wait_for(lambda: frozen not in panes(), "the frozen window to go", 20)
-            machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
-            rextile("show work")
-
-    with subtest("killing the shown session gives the screen back"):
-        assert on_screen() == work, visible()
-        rextile("kill work")
-        wait_panes(0)
-        wait_for(lambda: on_screen() == MAIN, "the user's workspace")
 
     with subtest("the daemon ends with sway"):
         machine.execute("as-user swaymsg exit")

@@ -133,16 +133,6 @@ pkgs.testers.runNixOSTest {
           rex_call("session.lower_layer", ids | {"layer_id": layer["layer_id"]})
           wait_for(lambda: order() == [*halves, low], "the layer to be behind")
 
-          # A hidden tab follows too, and stays hidden.
-          rextile("hide floats")
-          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.0, 0.5, 0.6, 0.4]})
-          wait_for(lambda: floats_at(left_half, [0.0, 0.5, 0.3, 0.4]), "the layer to move, hidden")
-          assert client(left_half)["workspace"]["name"] == "special:" + tab("floats")["workspace"], client(left_half)
-          assert shown_special() == "", shown_special()
-          rextile("show floats")
-          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.4, 0.4, 0.6, 0.4]})
-          wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to move back")
-
           rex_call("session.move_block", ids | {
               "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
           })
@@ -301,36 +291,17 @@ pkgs.testers.runNixOSTest {
           )
           assert len(rex_leaves(rex_layout("mirrored"))) == 4
 
-      with subtest("a tab on another monitor is focused, hidden and toggled there"):
-          def monitors():
-              listed = json.loads(machine.succeed("as-user hyprctl monitors -j"))
-              return {m["name"]: (m["specialWorkspace"]["name"], m["focused"]) for m in listed}
+      def monitors():
+          listed = json.loads(machine.succeed("as-user hyprctl monitors -j"))
+          return {m["name"]: (m["specialWorkspace"]["name"], m["focused"]) for m in listed}
 
-          def focus_monitor(name):
-              dispatch(f'hl.dsp.focus({{ monitor = "{name}" }})')
-              wait_for(lambda: monitors()[name][1], f"{name} to take focus")
+      def focus_monitor(name):
+          dispatch(f'hl.dsp.focus({{ monitor = "{name}" }})')
+          wait_for(lambda: monitors()[name][1], f"{name} to take focus")
 
-          rextile("show mirrored")
-          mirrored = "special:" + tab("mirrored")["workspace"]
-          [first_monitor] = monitors()
-          machine.succeed("as-user hyprctl output create headless side")
-          wait_for(lambda: len(monitors()) == 2, "the second monitor")
-
-          focus_monitor("side")
-          rextile("show mirrored")
-          assert monitors() == {first_monitor: (mirrored, True), "side": ("", False)}, monitors()
-
-          focus_monitor("side")
-          rextile("hide mirrored")
-          assert monitors() == {first_monitor: ("", False), "side": ("", True)}, monitors()
-
-          focus_monitor(first_monitor)
-          rextile("show mirrored")
-          focus_monitor("side")
-          rextile("toggle mirrored")
-          assert monitors() == {first_monitor: ("", False), "side": ("", True)}, monitors()
-          rextile("toggle mirrored")
-          assert monitors() == {first_monitor: ("", False), "side": (mirrored, True)}, monitors()
+      [first_monitor] = monitors()
+      machine.succeed("as-user hyprctl output create headless side")
+      wait_for(lambda: len(monitors()) == 2, "the second monitor")
 
       with subtest("windows follow a change in Rex on an unfocused monitor"):
           focus_monitor(first_monitor)

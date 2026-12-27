@@ -1,5 +1,5 @@
 # NixOS VM test: Hyprland, a terminal, a Rex server and the rextile daemon in QEMU, checking
-# what becomes of panes, tabs and sessions. Run with
+# what becomes of panes, tabs and sessions, beyond common.nix. Run with
 # `nix build .#checks.x86_64-linux.vm-hyprland -L`; `.driverInteractive` gives a Python shell into
 # the running VM.
 {
@@ -49,51 +49,17 @@ pkgs.testers.runNixOSTest {
       first = work["blocks"][0]
       workspace = "special:" + work["workspace"]
 
-      with subtest("a session's panes open only once it is shown"):
-          assert panes() == [], panes()
-          rextile("toggle work")
-          wait_panes(1)
-          assert shown_special() == workspace, shown_special()
-          assert panes()[0][1] == workspace, panes()
-          wait_for(lambda: json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class") == block_class(first), "the pane to take focus")
-
-      with subtest("a split opens a window in the same workspace"):
-          started = time.monotonic()
-          rex(f"split -b {first}")
-          wait_panes(2)
-          print(f"split to window: {time.monotonic() - started:.2f}s")
-          assert all(ws == workspace for _, ws in panes()), panes()
-          machine.screenshot("shown")
-
-      with subtest("toggle hides the workspace and keeps its windows"):
-          rextile("toggle work")
-          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * PATIENCE)
-          assert len(panes()) == 2, panes()
-
-      with subtest("toggle without a target brings back the last tab"):
-          rextile("toggle")
-          machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * PATIENCE)
-          rextile("toggle")
-          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * PATIENCE)
+      rextile("show work")
+      wait_panes(1)
+      rex(f"split -b {first}")
+      wait_panes(2)
+      machine.screenshot("shown")
 
       with subtest("each window's title names its session, tab and block"):
           machine.wait_until_succeeds(
               "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
               timeout=10 * PATIENCE,
           )
-
-      with subtest("exiting a pane's shell removes its window"):
-          second = next(b for b in tab("work")["blocks"] if b != first)
-          rex(f"send -b {second} --submit exit")
-          wait_panes(1)
-
-      with subtest("a restarted daemon adopts windows instead of spawning more"):
-          machine.succeed("as-user systemctl --user restart rextile")
-          wait_for_daemon()
-          time.sleep(3 * SLOW)
-          assert len(panes()) == 1, panes()
-          rex(f"split -b {first}")
-          wait_panes(2)
 
       with subtest("the last tab outlasts the daemon and its windows, as over a reboot"):
           rextile("hide work")
@@ -107,17 +73,11 @@ pkgs.testers.runNixOSTest {
           assert shown_special() == "special:" + tab("work")["workspace"], shown_special()
           wait_panes(2)
 
-      with subtest("split opens a shell below the focused window, focused"):
-          before = set(geometry())
-          focus(first)
-          rextile("split down")
-          wait_panes(3)
-          rects = geometry()
-          new = next(b for b in rects if b not in before)
-          (fx, fy, _, _), (nx, ny, _, _) = rects[first], rects[new]
-          assert nx == fx and ny > fy, rects
-          active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
-          assert active["class"] == block_class(new), active
+      before = set(geometry())
+      focus(first)
+      rextile("split down")
+      wait_panes(3)
+      new = next(b for b in geometry() if b not in before)
 
       with subtest("each pane owns only its own block"):
           # Owning a block is what makes a pane's resizes apply.
@@ -146,21 +106,7 @@ pkgs.testers.runNixOSTest {
               "before_block_id": first, "after_block_id": new, "ratio": 0.3,
           })
           wait_for(lambda: holder not in (owner(first), owner(new)), "both panes to take their blocks")
-
-      with subtest("a pane takes its block back when its window gains focus"):
-          holder = hold_blocks()
-          focus(first)
-          wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
-          assert owner(new) == holder, owner(new)
           machine.succeed("as-user systemctl --user stop holder")
-
-      with subtest("close kills the focused pane's block"):
-          before = len(panes())
-          focus(new)
-          rextile("close")
-          wait_panes(before - 1)
-          blocks = tab("work")["blocks"]
-          assert new not in blocks and first in blocks, blocks
 
       with subtest("Rex-aware binds act on Rex in a Rex tab, and as before elsewhere"):
           binds = "${nodes.machine.services.rextile.package}/share/rextile/binds.lua"
@@ -196,17 +142,9 @@ pkgs.testers.runNixOSTest {
           clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
           return next((c["workspace"]["name"] for c in clients if c["class"] == block_class(block)), None)
 
-      with subtest("back returns a pane moved to a plain workspace to its tab, shown"):
-          rextile("show work")
-          home = "special:" + tab("work")["workspace"]
-          wait_for(lambda: workspace_of(first) == home, "the pane at home")
-          dispatch(f'hl.dsp.window.move({{ workspace = "3", window = "class:{block_class(first)}" }})')
-          wait_for(lambda: workspace_of(first) == "3", "the pane to stray")
-          focus(first)
-          rextile("back")
-          wait_for(lambda: workspace_of(first) == home, "the pane to come back")
-          assert shown_special() == home, shown_special()
-          machine.succeed("pgrep -f '^sleep 4242'")
+      rextile("show work")
+      home = "special:" + tab("work")["workspace"]
+      wait_for(lambda: workspace_of(first) == home, "the pane at home")
 
       with subtest("undo-close brings back a closed pane, its program still running"):
           before = tab("work")["blocks"]
@@ -233,19 +171,6 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: workspace_of(lone["blocks"][0]) == "special:" + lone["workspace"], "the lone tab")
           rextile("kill lone")
           wait_for(lambda: workspace_of(lone["blocks"][0]) is None, "the lone session to go")
-
-      # rextile-term holds every pane in one process, which is never killed.
-      if "${terminal}" == "ghostty":
-          with subtest("a frozen terminal goes with its session"):
-              rextile("new frozen")
-              [block] = tab("frozen")["blocks"]
-              wait_for(lambda: workspace_of(block) is not None, "the pane to freeze")
-              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-              [pid] = [c["pid"] for c in clients if c["class"] == block_class(block)]
-              machine.succeed(f"kill -STOP {pid}")
-              rextile("kill frozen")
-              wait_for(lambda: workspace_of(block) is None, "the frozen window to go", 20)
-              machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
 
       with subtest("killing the session leaves no windows"):
           rex("kill work")
@@ -384,41 +309,8 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: made_pane in geometry(), "its pane", 30)
           assert shown_special() == "special:" + made["workspace"], shown_special()
 
-      with subtest("a window of another program goes into a tab and out, and outlives the tab"):
-          def native():
-              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-              return next((c for c in clients if c["class"] == "native"), None)
-
-          def on_screen(window):
-              """Whether its workspace shows, and it has the focus."""
-              return focused_class() == "native" and shown_special() in ("", window["workspace"]["name"])
-
-          home = "special:" + tab("made-by-menu")["workspace"]
-          rextile("hide made-by-menu")
-          machine.succeed("as-user systemd-run --user --unit=native -E WAYLAND_DISPLAY ${pkgs.foot}/bin/foot --app-id native")
-          wait_for(lambda: focused_class() == "native", "the window", 30)
-          regular = native()["workspace"]["name"]
-
-          menu("made-by-menu", command="send")
-          assert native()["workspace"]["name"] == home, native()
-          assert shown_special() == home, shown_special()
-          wait_for(lambda: on_screen(native()), "it to have the focus")
-          # Beside the pane, not over it.
-          x, _, width, _ = geometry()[made_pane]
-          assert native()["at"][0] >= x + width, (native(), x, width)
-
-          menu("Out of this tab", command="send")
-          assert native()["workspace"]["name"] == regular, native()
-          wait_for(lambda: on_screen(native()), "it to have the focus outside")
-
-          rextile("send made-by-menu")
-          assert native()["workspace"]["name"] == home, native()
-          rextile(f"close-tab {tab('made-by-menu')['window_id']}")
-          wait_for(lambda: native()["workspace"]["name"] == regular, "it to come back")
-          machine.succeed("as-user systemctl --user stop native")
-          wait_for(lambda: native() is None, "it to close")
-          machine.execute("as-user rextile kill made-by-menu")
-          wait_panes(0)
+      rextile("kill made-by-menu")
+      wait_panes(0)
 
       with subtest("move-tab reorders tabs, and moves one to another session, shown there"):
           def tabs(label):
