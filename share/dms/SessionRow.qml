@@ -11,7 +11,7 @@ Rectangle {
     required property var levelColor
     // A folder of `<app>.png`; empty for none.
     required property string icons
-    // The name being typed; null when not renaming this row.
+    // The name being typed, for the row or on a header for a new session; null when not typing.
     property var draft: null
     signal picked
     // A right click, at a point in the row.
@@ -141,14 +141,17 @@ Rectangle {
         id: mouse
 
         anchors.fill: parent
-        // A host's header shows nothing.
-        enabled: !!row.entry.target
+        enabled: row.isHost || !!row.entry.target
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: event => {
-            if (event.button === Qt.LeftButton)
-                return row.picked();
+            if (event.button === Qt.LeftButton) {
+                // A host's header shows nothing.
+                if (!row.isHost)
+                    row.picked();
+                return;
+            }
             // Its server couldn't be told.
             if (!row.entry.away)
                 row.menuRequested(event.x, event.y);
@@ -170,7 +173,7 @@ Rectangle {
             topPadding: 0
             bottomPadding: 0
             maximumLength: row.maxNameLength
-            placeholderText: "New name"
+            placeholderText: row.isHost ? "New session's name, or Enter for none" : "New name"
             hidePlaceholderOnFocus: false
             onAccepted: row.renamed()
             Keys.onEscapePressed: row.renameCancelled()

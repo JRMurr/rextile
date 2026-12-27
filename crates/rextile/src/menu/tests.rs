@@ -197,14 +197,14 @@ fn marks_what_is_shown() {
 #[test]
 fn new_session_takes_a_typed_label() {
     let (args, script) = walk(vec![containing("New session"), typed("  build ")]);
-    assert_eq!(args, argv(&["new", "build"]));
+    assert_eq!(args, argv(&["new", "--", "build"]));
     assert_eq!(script.prompts[1], ("label".to_string(), vec![]));
 
     let (args, _) = walk(vec![containing("New session"), typed("")]);
-    assert_eq!(args, argv(&["new"]));
+    assert_eq!(args, argv(&["new", "--"]));
 
     let (args, _) = walk(vec![containing("on attic"), typed("build")]);
-    assert_eq!(args, argv(&["new", "--host=attic", "build"]));
+    assert_eq!(args, argv(&["new", "--host=attic", "--", "build"]));
 }
 
 #[test]

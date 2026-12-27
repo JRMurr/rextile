@@ -495,6 +495,41 @@ pkgs.testers.runNixOSTest {
           click()
           time.sleep(1)
 
+      with subtest("a right click on the server's name makes a session, named or not, and shows it"):
+          reopen_popout()
+          machine.screenshot("header")
+          corner = open_menu("local")
+          machine.screenshot("header-menu")
+          click_item(corner, 0)
+          # Typing keeps it open.
+          point(*AWAY)
+          time.sleep(2)
+          machine.screenshot("new-session")
+          machine.send_chars("from the bar\n")
+          wait_for(lambda: "from the bar" in sessions(), "the new session")
+          wait_for(lambda: tab("from the bar")["shown"], "it to show")
+          wait_for(lambda: popout() is None, "the popout to close")
+          rextile("kill 'from the bar'")
+          wait_for(lambda: "from the bar" not in sessions(), "it to go")
+
+          # Escape makes none.
+          existing = set(sessions())
+          open_popout()
+          click_item(open_menu("local"), 0)
+          machine.send_chars("scrapped")
+          machine.send_key("esc")
+          time.sleep(1)
+          assert popout(), "escape closed the popout"
+          assert set(sessions()) == existing, sessions()
+
+          reopen_popout()
+          click_item(open_menu("local"), 0)
+          machine.send_key("ret")
+          wait_for(lambda: len(sessions()) == len(existing) + 1, "the unnamed session")
+          [unnamed] = set(sessions()) - existing
+          rextile(f"kill {session_id(unnamed)}")
+          wait_for(lambda: set(sessions()) == existing, "it to go")
+
       with subtest("the footer adds a host, a right click opens a port of its pane here, and both go again"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
           machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * PATIENCE)
@@ -509,6 +544,17 @@ pkgs.testers.runNixOSTest {
           machine.send_chars("attic\n")
           machine.send_chars("${base.atticSocket}\n")
           wait_for(lambda: hosts() == {"attic": True}, "the host", 30)
+
+          # Its header is there before it has any session.
+          reopen_popout()
+          click_item(open_menu("attic"), 0)
+          machine.screenshot("new-session-host")
+          machine.send_chars("loft\n")
+          wait_for(lambda: "loft" in sessions(), "the host's new session", 30)
+          assert listed("loft")["host"] == "attic", listed("loft")
+          wait_for(lambda: popout() is None, "the popout to close")
+          rextile("kill loft")
+          wait_for(lambda: "loft" not in sessions(), "it to go", 30)
 
           attic("new upstairs")
           wait_for(lambda: "upstairs" in sessions(), "the host's session", 30)

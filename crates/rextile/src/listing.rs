@@ -243,13 +243,8 @@ impl Listing {
         Some(session.session_id.clone())
     }
 
-    /// The rows of every session not put first. With other hosts they go under a header per server, the configured
-    /// one first; a reachable one with nothing to list has none.
+    /// The rows of every session not put first, under a header per server, the configured one first.
     fn grouped(&self) -> Vec<Row> {
-        if self.hosts.is_empty() {
-            return self.session_rows(None, Reach::Up);
-        }
-
         let local = (None, LOCAL_HEADER, self.connected);
         let others = self
             .hosts
@@ -259,12 +254,8 @@ impl Listing {
         let mut rows = Vec::new();
         for (host, label, connected) in std::iter::once(local).chain(others) {
             let reach = Reach::of(connected);
-            let held = self.session_rows(host, reach);
-            if held.is_empty() && reach == Reach::Up {
-                continue;
-            }
-            rows.push(Row::header(label, reach));
-            rows.extend(held);
+            rows.push(Row::header(label, host, reach));
+            rows.extend(self.session_rows(host, reach));
         }
         rows
     }
@@ -338,12 +329,12 @@ fn rows_of(session: &SessionEntry, away: bool) -> Vec<Row> {
 }
 
 impl Row {
-    fn header(label: &str, reach: Reach) -> Self {
+    fn header(label: &str, host: Option<&str>, reach: Reach) -> Self {
         let away = reach == Reach::Away;
         Row {
             kind: RowKind::Host,
             name: label.into(),
-            host: None,
+            host: host.map(String::from),
             target: None,
             shown: false,
             away,

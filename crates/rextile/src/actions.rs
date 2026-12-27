@@ -22,6 +22,8 @@ pub struct Action {
     pub subject: Option<String>,
     /// What it acts on, by ID, as the listing names it.
     pub target: Option<String>,
+    /// The host a new session goes on; `None` for the configured server.
+    pub host: Option<String>,
     /// A Material Symbols name.
     pub icon: String,
     pub input: Input,
@@ -154,6 +156,7 @@ impl Action {
             detail: None,
             subject: None,
             target: None,
+            host: None,
             icon: icon.into(),
             input: Input::None,
             confirm: None,
@@ -222,8 +225,11 @@ fn clear_name(target: &str) -> Action {
 fn new_session(host: Option<&str>) -> Action {
     let mut command = args(["new"]);
     command.extend(host.map(|h| format!("--host={h}")));
+    // A label may start with a dash.
+    command.push("--".into());
     Action {
         detail: host.map(|h| format!("on {h}")),
+        host: host.map(String::from),
         input: Input::Text {
             prompt: "label".into(),
             initial: String::new(),

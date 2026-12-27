@@ -40,6 +40,13 @@ Scope {
         return root.actions.find(a => a.id === id && a.target === target);
     }
 
+    // Whether an action is on a row of the overview. A server's header takes new sessions.
+    function isOn(action, row) {
+        if (row.kind === "host")
+            return action.id === "new-session" && action.host === row.host;
+        return action.target === row.target;
+    }
+
     // The arguments an action runs with, given what was typed; null when it shouldn't run with that.
     function argv(action, typed) {
         const { kind, initial, optional } = action.input;

@@ -19,7 +19,7 @@ PluginComponent {
     // DMS's window for the list, once it has opened.
     property var popout: null
 
-    // The action being typed for, on a row's target, and the text so far. The rows can move meanwhile.
+    // The action being typed for, on a row, and the text so far. The rows can move meanwhile.
     property var editing: null
     property string draft: ""
 
@@ -93,8 +93,12 @@ PluginComponent {
     }
 
     function finishEdit() {
-        rextile.run(root.editing, root.draft);
+        const action = root.editing;
+        rextile.run(action, root.draft);
         root.editing = null;
+        // It would cover the tab.
+        if (action.shows)
+            root.closePopout();
     }
 
     // Only typing takes the keyboard. With it, closing would refocus the window from before,
@@ -220,7 +224,7 @@ PluginComponent {
                 id: menu
 
                 transientSurfaceTracker: root.popout?.transientSurfaceTracker ?? null
-                actions: rextile.actions
+                actions: rextile.actions.filter(a => rextile.isOn(a, entry))
                 onPicked: action => root.pick(action)
             }
 
@@ -256,7 +260,7 @@ PluginComponent {
                             entry: root.overview?.rows[index] ?? ({})
                             levelColor: root.levelColor
                             icons: root.pluginData.icons ?? ""
-                            draft: root.editing && root.editing.target === entry.target ? root.draft : null
+                            draft: root.editing && rextile.isOn(root.editing, entry) ? root.draft : null
                             onPicked: root.show(entry.target)
                             onMenuRequested: (x, y) => {
                                 const at = root.onScreen(row, x, y);

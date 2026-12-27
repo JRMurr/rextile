@@ -233,6 +233,7 @@ fn a_session_is_a_row_above_its_tabs() {
     assert_eq!(
         lines(&overview),
         [
+            (RowKind::Host, "local"),
             (RowKind::Session, "tix"),
             (RowKind::Tab, "Big rearch"),
             (RowKind::Session, "empty"),
@@ -245,6 +246,7 @@ fn a_session_is_a_row_above_its_tabs() {
     assert_eq!(
         targets,
         [
+            None,
             Some("session:tix"),
             Some("window:1"),
             Some("session:empty"),
@@ -307,6 +309,7 @@ fn an_unreachable_server_says_so_once() {
         [
             (RowKind::Session, "here"),
             (RowKind::Tab, "stuck"),
+            (RowKind::Host, "local"),
             (RowKind::Host, ATTIC),
             (RowKind::Session, "there"),
             (RowKind::Tab, "stuck"),
@@ -314,19 +317,34 @@ fn an_unreachable_server_says_so_once() {
     );
     assert_eq!(host_away.counts.needs_user, 1);
     let away: Vec<_> = host_away.rows.iter().map(|r| r.away).collect();
-    assert_eq!(away, [false, false, true, true, true]);
+    assert_eq!(away, [false, false, false, true, true, true]);
     assert_eq!(
-        text(&host_away.rows[2].notice),
+        text(&host_away.rows[3].notice),
         Some((Level::Quiet, "Disconnected"))
     );
 
-    // Without headers, each session says it.
     let alone = overview(false, vec![], sessions()[..1].to_vec());
-    assert!(alone.rows[0].away);
+    assert!(alone.rows.iter().all(|r| r.away));
     assert_eq!(
         text(&alone.rows[0].notice),
         Some((Level::Quiet, "Disconnected"))
     );
+    assert_eq!(text(&alone.rows[1].notice), None);
+}
+
+/// A new session is made from its header.
+#[test]
+fn every_server_has_a_header_also_with_nothing_to_list() {
+    let headers = |hosts| {
+        let overview = overview(true, hosts, vec![]);
+        let rows = overview.rows.into_iter();
+        rows.map(|r| (r.kind, r.name, r.host)).collect::<Vec<_>>()
+    };
+    let local = (RowKind::Host, "local".to_string(), None);
+    let other = (RowKind::Host, ATTIC.to_string(), Some(ATTIC.to_string()));
+
+    assert_eq!(headers(vec![]), std::slice::from_ref(&local));
+    assert_eq!(headers(attic(true)), [local, other]);
 }
 
 #[test]
@@ -492,6 +510,8 @@ fn a_minimized_pane_has_a_row_under_its_tab() {
             (RowKind::Tab, "editor"),
             (RowKind::Minimized, "tests"),
             (RowKind::Tab, "logs"),
+            (RowKind::Host, "local"),
+            (RowKind::Host, ATTIC),
         ]
     );
     let row = &shown.rows[2];

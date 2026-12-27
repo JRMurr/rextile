@@ -350,6 +350,27 @@ fn a_port_on_two_addresses_opens_once() {
 }
 
 #[test]
+fn a_new_session_says_which_host_it_goes_on() {
+    let actions = of(&listing(vec![]), &[], &[]);
+    let new = actions.iter().filter(|a| a.id == "new-session");
+    let hosts: Vec<_> = new.map(|a| a.host.as_deref()).collect();
+    assert_eq!(hosts, [None, Some(ATTIC)]);
+}
+
+#[test]
+fn a_new_session_can_be_named_like_an_option() {
+    for action in of(&listing(vec![]), &[], &[]) {
+        if action.id != "new-session" {
+            continue;
+        }
+        let mut argv = vec!["rextile".to_string()];
+        argv.extend(action.argv("-draft").unwrap());
+        let cli = crate::Cli::try_parse_from(&argv);
+        assert!(cli.is_ok(), "{argv:?}");
+    }
+}
+
+#[test]
 fn an_away_host_takes_no_session_and_says_it_is_away() {
     let mut listing = listing(vec![]);
     listing.hosts[0].connected = false;

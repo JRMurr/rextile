@@ -6,7 +6,7 @@ DContextMenu {
     id: menu
 
     property var entry: ({})
-    // `rextile actions --json`'s.
+    // Those of `rextile actions --json` on it.
     property var actions: []
     // The action being asked about.
     property var confirming: null
@@ -14,7 +14,7 @@ DContextMenu {
 
     // A left click does it.
     readonly property string showId: "show"
-    readonly property var own: actions.filter(a => a.target === entry.target && a.id !== showId)
+    readonly property var own: actions.filter(a => a.id !== showId)
     // What ends programs last.
     readonly property var ordered: [...own.filter(a => !a.confirm), ...own.filter(a => a.confirm)]
 

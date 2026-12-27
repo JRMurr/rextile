@@ -7,8 +7,9 @@
 working (`●`) or finished unseen (`✓`), and of minimized panes (`▁`). Its popout lists every session,
 those that need you first; click a row to show it, right-click to rename or close it, open a tab, or
 open a port its programs listen on here (forwarded first from another host). Minimized panes are
-listed under their tab; click one to bring it back. Below the sessions it lists the daemon's
-forwards, to open or stop, and the hosts, to add or remove. With its home-manager module:
+listed under their tab; click one to bring it back. Right-click a server's name to make a session on
+it. Below the sessions it lists the daemon's forwards, to open or stop, and the hosts, to add or
+remove. With its home-manager module:
 
 ```nix
 programs.dank-material-shell = {

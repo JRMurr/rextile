@@ -38,9 +38,9 @@ another at each change.
 
 - `version` changes when a field goes away or changes meaning, but not when one is added.
 - `overview` is what to draw:
-  - `rows` lists every session in order, each followed by its tabs. When there are other
-    hosts, `kind: "host"` header rows group them. A tab's minimized panes follow it, as
-    `kind: "minimized"`.
+  - `rows` lists every session in order, each followed by its tabs. A `kind: "host"` header row
+    per server groups them, also over no sessions. Its `host` is null for the configured server.
+    A tab's minimized panes follow it, as `kind: "minimized"`.
   - `notice.level` is one of `needs_user`, `error`, `working`, `done` or `quiet`.
   - `app` and `message` are what the tab's most urgent program reports.
   - `focused` is the session of the current tab, else of the last shown one, else the first.
@@ -61,6 +61,7 @@ another at each change.
   "detail": null,
   "subject": "nvim · work",
   "target": "window:…",
+  "host": null,
   "icon": "close",
   "input": { "kind": "none" },
   "confirm": "Close “nvim” and end its programs?",
@@ -80,7 +81,7 @@ another at each change.
 - When `confirm` is set, ask that question first: the action ends programs or forgets
   something.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,
-  such as `new-session`.
+  such as `new-session`, whose `host` matches a header row's.
 - `run` is an action from Rex's config, with its own title as `label`.
 - `icon` is a Material Symbols name.
 - A list of every action, such as a launcher, shows only those with `listed`: what changes a
