@@ -60,6 +60,9 @@ let
     export XDG_RUNTIME_DIR=$nest HYPRLAND_INSTANCE_SIGNATURE=$sig WAYLAND_DISPLAY=$display
     unset DBUS_SESSION_BUS_ADDRESS
   '';
+
+  # Each VM has 4 cores and up to 4 GB. On 16 cores and 31 GB, six at once finish sooner than four.
+  maxVms = "6";
 in
 {
   # Commands run in the caller's cwd; these all need the repo root.
@@ -141,8 +144,15 @@ in
     };
 
   vm =
-    command "vm" { description = "VM test: Hyprland, Ghostty, Rex and the daemon in QEMU"; } ''
-      nix build .#checks.x86_64-linux.vm-hyprland -L --no-link "$@"
+    command "vm" { description = "run VM tests by name, or all: dev vm [vm-arrange ...]"; } ''
+      checks=.#checks.x86_64-linux
+      if (($# == 0)); then
+        mapfile -t names < <(nix eval "$checks" --json --apply builtins.attrNames |
+          ${jq} -r '.[] | select(test("^vm(-|$)"))')
+        set -- "''${names[@]}"
+      fi
+      (($# > 0)) || { echo "found no VM tests" >&2; exit 1; }
+      exec nix build -L --no-link --keep-going --max-jobs ${maxVms} "''${@/#/$checks.}"
     ''
     // {
       shell =
@@ -209,5 +219,5 @@ in
 
   check = command "check" {
     description = "fmt, clippy, tests; sandboxed (nix flake check)";
-  } ''nix flake check "$@"'';
+  } ''nix flake check --max-jobs ${maxVms} "$@"'';
 }

@@ -6,3 +6,11 @@ Ask the pinned Rex itself. In the dev shell, start a throwaway server with `dev 
 - `dev rex cli api describe METHOD`: its schemas and examples
 - `dev rex cli api call block_creator.list '{}'`: block types and their flavors
 - `curl -s --unix-socket target/dev-rex/server.sock http://rex/llms.txt`: the full guide, events included
+
+# Testing
+
+- While iterating, run the narrowest test: `cargo nextest run NAME`, or one VM test with one terminal, `dev vm vm-arrange`. `vm-term-*` is the same test with the other terminal.
+- Run several VM tests in one `dev vm`, not in calls of their own: it keeps too many from running at once.
+- Before handing over, run `dev lint`, `cargo nextest run --workspace` and `dev vm` once each.
+- Send long output to a file and search that. Don't run a test again to see more of it.
+- Don't sit waiting on CI: watch it in the background, and go on.
