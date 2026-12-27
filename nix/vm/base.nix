@@ -101,6 +101,8 @@ in
     };
 
     hardware.graphics.enable = true;
+    # Its voices are most of a gigabyte.
+    services.speechd.enable = false;
     programs.${compositor}.enable = true;
 
     users.users.${user} = {

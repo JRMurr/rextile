@@ -25,7 +25,10 @@ let
     pname = "libghostty-vt";
     inherit version;
     src = source;
-    nativeBuildInputs = [ zig ];
+    nativeBuildInputs = [
+      zig
+      pkgs.removeReferencesTo
+    ];
     dontConfigure = true;
     dontInstall = true;
     buildPhase = ''
@@ -40,6 +43,15 @@ let
       substituteInPlace "$out/lib/pkgconfig/libghostty-vt-static.pc" \
         --replace-fail 'Libs: ''${libdir}/libghostty-vt.a' 'Libs: -L''${libdir} -lghostty-vt'
     '';
+    # Paths in its messages. What links it would need Zig and the sources with it.
+    postFixup = ''
+      find "$out/lib" -type f -exec remove-references-to -t ${zig} -t ${source} -t ${deps} {} +
+    '';
+    disallowedReferences = [
+      zig
+      source
+      deps
+    ];
   };
 in
 {

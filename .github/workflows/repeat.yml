@@ -36,7 +36,10 @@ jobs:
           nix build --no-link --print-build-logs "$CHECK"
           failed=0
           for run in $(seq "$TIMES"); do
-            nix build --no-link --rebuild "$CHECK" && continue
+            nix build --no-link --rebuild "$CHECK" 2> "$RUNNER_TEMP/log" && continue
+            # It passed: a VM test's screenshots are never quite the same.
+            grep -q 'may not be deterministic' "$RUNNER_TEMP/log" && continue
+            cat "$RUNNER_TEMP/log"
             echo "run $run failed"
             failed=$((failed + 1))
           done

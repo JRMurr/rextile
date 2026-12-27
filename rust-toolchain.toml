@@ -1,4 +1,6 @@
 [toolchain]
 # https://rust-lang.github.io/rustup-components-history/
 channel = "1.100.1"
+# Without the documentation, which CI would unpack each time.
+profile = "minimal"
 components = ["cargo", "clippy", "rustfmt"]

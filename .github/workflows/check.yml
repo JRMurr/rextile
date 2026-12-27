@@ -1,4 +1,4 @@
-# Runs every flake check: the VM tests in a job each, the rest in one. Changes to the docs alone are
+# Runs every flake check: the slow ones in a job each, the rest in one. Changes to the docs alone are
 # checked by pages.yml.
 name: check
 
@@ -21,6 +21,8 @@ concurrency:
 
 env:
   CHECKS: .#checks.x86_64-linux
+  # Those with a job each, as a regular expression.
+  SLOW: vm(-.*)?|rextile-(vt|wm)-tests
   # Whether there is a token to push to the cache with.
   CACHIX: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
 
@@ -29,16 +31,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      vms: ${{ steps.vms.outputs.names }}
+      slow: ${{ steps.slow.outputs.names }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - id: vms
+      - id: slow
         run: |
           names=$(nix eval "$CHECKS" --json --apply \
-            'checks: builtins.filter (name: builtins.match "vm(-.*)?" name != null) (builtins.attrNames checks)')
+            "checks: builtins.filter (name: builtins.match \"$SLOW\" name != null) (builtins.attrNames checks)")
           echo "names=$names" >> "$GITHUB_OUTPUT"
 
   rest:
@@ -56,7 +58,7 @@ jobs:
           skipPush: true
       - run: |
           mapfile -t checks < <(nix eval "$CHECKS" --raw --apply \
-            'checks: builtins.concatStringsSep "\n" (builtins.filter (name: builtins.match "vm(-.*)?" name == null) (builtins.attrNames checks))')
+            "checks: builtins.concatStringsSep \"\\n\" (builtins.filter (name: builtins.match \"$SLOW\" name == null) (builtins.attrNames checks))")
           printf '%s\n' "${checks[@]/#/$CHECKS.}" > "$RUNNER_TEMP/checks"
           nix build --no-link --print-build-logs --keep-going "${checks[@]/#/$CHECKS.}"
       # Also after a failure. A fork's pull request has no token.
@@ -65,14 +67,14 @@ jobs:
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  vm:
+  slow:
     needs: list
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.list.outputs.vms) }}
+        check: ${{ fromJSON(needs.list.outputs.slow) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
