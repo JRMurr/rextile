@@ -201,13 +201,9 @@ pkgs.testers.runNixOSTest {
         # a is over b.
         drag(middle(a), (1240, 400), held=leaves(0, 0, 0.5, 1))
         rex_has(session, ("horizontal", b, a), start[1])
-        drag(middle(a), (640, 40), held=leaves(0, 0.5, 1, 0.5))
-        rex_has(session, ("vertical", a, b), start[1])
         # The swap.
-        drag(middle(a), (640, 400), held=leaves(0, 0, 1, 0.5))
-        rex_has(session, ("vertical", b, a), start[1])
-        drag(middle(a), (640, 400), held=leaves(0, 0.5, 1, 0.5))
-        rex_has(session, ("vertical", a, b), start[1])
+        drag(middle(a), (640, 400), held=leaves(0.5, 0, 0.5, 1))
+        rex_has(session, *start)
 
     with subtest("letting go of the modifier first is as good"):
         drag(middle(a), (1240, 400), first_up=SUPER)

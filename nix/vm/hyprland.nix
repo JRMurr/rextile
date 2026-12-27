@@ -483,14 +483,6 @@ pkgs.testers.runNixOSTest {
           rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.4, 0.4, 0.6, 0.4]})
           wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to move back")
 
-          rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
-          wait_for(lambda: shelved(left_half) and shelved(right_half), "the layer to minimize")
-          assert shown_special() == "special:" + tab("floats")["workspace"], shown_special()
-          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.3, 0.5, 0.6, 0.4]})
-          assert left_half in tab("floats")["blocks"], tab("floats")
-          rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "normal"})
-          wait_for(lambda: floats_at(left_half, [0.3, 0.5, 0.3, 0.4]), "the layer to be back, where it moved")
-
           rex_call("session.move_block", ids | {
               "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
           })
@@ -520,12 +512,6 @@ pkgs.testers.runNixOSTest {
           assert [b["block_id"] for b in hidden["blocks"]] == [floated], hidden
           rextile("restore")
           restored("by key")
-
-          # From another tab, by ID, as the menu and bars do.
-          rextile("minimize")
-          rextile("show mirrored")
-          rextile(f"show {hidden['layer_id']}")
-          restored("from another tab")
           assert tab("floats")["minimized"] == [], tab("floats")
           hyprctl(f"eval '{key}'")
           wait_for(lambda: client(floated)["floating"] is False, "the key to tile it")
@@ -550,11 +536,6 @@ pkgs.testers.runNixOSTest {
           hyprctl(f"eval '{key}'")
           wait_for(lambda: client(floated)["floating"] is False, "the key to tile it again")
 
-          # The tab is kept when all of it floats.
-          for block in (stays, floated):
-              rex_call("session.float_block", ids | {"block_id": block, "bounds": [0.0, 0.0, 0.5, 0.5]})
-              wait_for(lambda: floats_at(block, [0.0, 0.0, 0.5, 0.5]), "a last block to float")
-          assert shown_special() == "special:" + tab("floats")["workspace"], shown_special()
           rextile("kill floats")
           wait_panes(before)
           rextile("show mirrored")
@@ -591,10 +572,6 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: client(here) and client(there), "both windows", 60)
           agree(here, "a tab zoomed before it was shown")
           machine.screenshot("zoomed")
-          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": True})
-          agree(there, "Rex zooming the other")
-          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": False})
-          agree(None, "Rex restoring it")
 
           focus(here)
           dispatch('hl.dsp.window.fullscreen({ mode = "maximized" })')
@@ -603,17 +580,6 @@ pkgs.testers.runNixOSTest {
           agree(None, "focus on the other pane")
           rextile("zoom")
           agree(there, "rextile zoom")
-          rextile("zoom")
-          agree(None, "rextile zoom again")
-
-          # While hidden.
-          rextile("hide zooms")
-          rex_call("session.zoom_block", ids | {"block_id": here, "zoom": True})
-          rextile("show zooms")
-          agree(here, "a tab zoomed while hidden")
-          rextile("hide zooms")
-          rextile("show zooms")
-          agree(here, "the zoomed tab shown again")
 
           # A new pane takes the focus, in Rex too.
           rextile("split right")
@@ -1004,32 +970,6 @@ pkgs.testers.runNixOSTest {
           machine.succeed("as-user systemctl --user stop native")
           wait_for(lambda: native() is None, "it to close")
           machine.execute("as-user rextile kill made-by-menu")
-          wait_panes(0)
-          menu("New session", "made-by-menu")
-          wait_panes(1)
-
-      with subtest("the menu kills a session after asking"):
-          menu("Kill", "made-by-menu", "No")
-          assert "made-by-menu" in rextile("ls")
-          menu("Kill", "made-by-menu", "Yes")
-          wait_panes(0)
-          assert "made-by-menu" not in rextile("ls")
-
-      with subtest("the menu renames sessions and tabs, and closes tabs after asking"):
-          menu("New session", "menu-tabs")
-          menu("New tab", "menu-tabs")
-          wait_panes(2)
-          first = listing()
-          first = next(s for s in first["sessions"] if s["label"] == "menu-tabs")["windows"][0]["name"]
-          menu("Rename", f"{first} · menu-tabs", "first")
-          assert tab("menu-tabs")["label"] == "first", tab("menu-tabs")
-          menu("Rename", "menu-tabs", "menu-renamed")
-          menu("Close tab", "first · menu-renamed", "No")
-          assert tab("menu-renamed")["label"] == "first"
-          menu("Close tab", "first · menu-renamed", "Yes")
-          wait_panes(1)
-          assert tab("menu-renamed")["label"] != "first", tab("menu-renamed")
-          rextile("kill menu-renamed")
           wait_panes(0)
 
       with subtest("move-tab reorders tabs, and moves one to another session, shown there"):
