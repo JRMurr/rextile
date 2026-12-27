@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Pushes what the given checks compiled to rextile's Cachix cache: crates and libghostty. Not all
+# they built: Rex may not be redistributed, and the VMs hold it.
+set -euo pipefail
+
+CACHE=rextile
+PUSHED='^/nix/store/[a-z0-9]{32}-(rust_|libghostty|my-ghostty)'
+REX='^/nix/store/[a-z0-9]{32}-rex-'
+
+mapfile -t drvs < <(nix path-info --derivation "$@")
+# What a failed check didn't get to isn't there.
+mapfile -t paths < <(
+  nix-store --query --requisites --include-outputs "${drvs[@]}" |
+    { grep -v '\.drv$' || true; } | { grep -E "$PUSHED" || true; } |
+    while read -r path; do [[ ! -e $path ]] || echo "$path"; done
+)
+if ((${#paths[@]} == 0)); then
+  echo "nothing to push"
+  exit 0
+fi
+
+# Cachix pushes what they refer to as well.
+if nix-store --query --requisites "${paths[@]}" | grep -E "$REX"; then
+  echo "these paths would publish Rex; pushing nothing" >&2
+  exit 1
+fi
+
+if [[ -n ${DRY_RUN:-} ]]; then
+  printf '%s\n' "${paths[@]}"
+  exit 0
+fi
+printf '%s\n' "${paths[@]}" | cachix push "$CACHE"

@@ -25,6 +25,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: rextile
+          skipPush: true
       - env:
           CHECK: .#checks.x86_64-linux.${{ matrix.check }}
           TIMES: ${{ matrix.times }}

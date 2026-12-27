@@ -14,6 +14,8 @@ concurrency:
 
 env:
   CHECKS: .#checks.x86_64-linux
+  # Whether there is a token to push to the cache with.
+  CACHIX: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
 
 jobs:
   list:
@@ -40,10 +42,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: rextile
+          # scripts/push-cache does, without Rex.
+          skipPush: true
       - run: |
           mapfile -t checks < <(nix eval "$CHECKS" --raw --apply \
             'checks: builtins.concatStringsSep "\n" (builtins.filter (name: builtins.match "vm(-.*)?" name == null) (builtins.attrNames checks))')
+          printf '%s\n' "${checks[@]/#/$CHECKS.}" > "$RUNNER_TEMP/checks"
           nix build --no-link --print-build-logs --keep-going "${checks[@]/#/$CHECKS.}"
+      # Also after a failure. A fork's pull request has no token.
+      - if: ${{ !cancelled() && env.CACHIX == 'true' }}
+        run: xargs scripts/push-cache < "$RUNNER_TEMP/checks"
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   vm:
     needs: list
@@ -58,6 +71,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: rextile
+          # scripts/push-cache does, without Rex.
+          skipPush: true
       - run: nix build --no-link --print-build-logs "$CHECKS.$CHECK"
         env:
           CHECK: ${{ matrix.check }}
+      - if: ${{ !cancelled() && env.CACHIX == 'true' }}
+        run: scripts/push-cache "$CHECKS.$CHECK"
+        env:
+          CHECK: ${{ matrix.check }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
