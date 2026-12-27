@@ -671,6 +671,17 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: "scratchpad" not in sessions(), "the session to go")
           wait_for(lambda: launcher() is None, "the launcher to close")
 
+      with subtest("an open launcher asks for the actions once"):
+          shell = machine.succeed("ps -o ppid= -p $(pgrep -u alice -f 'rextile watch')").strip()
+          machine.succeed(f"systemd-run --unit=launches strace -f -e trace=execve -o /tmp/launches -p {shell}")
+          open_launcher()
+          time.sleep(5)
+          asks = int(machine.succeed("grep -c '\"actions\", \"--json\"' /tmp/launches || true"))
+          machine.send_key("esc")
+          wait_for(lambda: launcher() is None, "the launcher to close")
+          machine.succeed("systemctl stop launches")
+          assert asks == 1, asks
+
       with subtest("the launcher sends another program's window to a tab and back"):
           def windows():
               clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
@@ -712,7 +723,7 @@ pkgs.testers.runNixOSTest {
           enter()
           wait_for(lambda: windows()["second"] == regular, "the window outside")
 
-          machine.succeed("as-user systemctl --user stop second")
+          machine.succeed("as-user hyprctl dispatch 'hl.dsp.focus({ window = \"class:first\" })'")
           wait_for(lambda: focused() == "first", "the other window to have the focus")
           # At once, before newer actions can have come.
           machine.succeed("as-user dms ipc call spotlight openQuery 'rx send agent'")
@@ -723,7 +734,8 @@ pkgs.testers.runNixOSTest {
               return windows()["first"] == home
 
           wait_for(pressed, "the other window in the tab")
-          machine.succeed("as-user systemctl --user stop first")
+          assert windows()["second"] == regular, "it sent the window from before"
+          machine.succeed("as-user systemctl --user stop first second")
           wait_for(lambda: "first" not in windows(), "it to close")
 
       with subtest("the widget's IPC toggles the popout, for a key"):

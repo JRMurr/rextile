@@ -23,7 +23,10 @@ Scope {
 
     readonly property string sendId: "send"
     // Those that lists offer. Not to send the window that was focused some time ago.
-    readonly property var actions: rextile.actions.filter(a => a.listed && !(rextile.stale && a.id === root.sendId))
+    readonly property var actions: rextile.actions.filter(a => a.listed && (root.current || a.id !== root.sendId))
+    // Whether the actions were asked for since the launcher opened, and whether they have come.
+    property bool asked: false
+    readonly property bool current: asked && !rextile.stale
 
     // After a first Enter, the one action to show while the filter is still `filter`: one asking
     // first, or one asking for input.
@@ -32,8 +35,10 @@ Scope {
     // Typed while the launcher closes and reopens; it is the same launcher.
     property bool reopening: false
 
-    Component.onCompleted: rextile.refresh()
-    onActionsChanged: {
+    // Later: DMS can be asking for the items right now.
+    onActionsChanged: Qt.callLater(root.update)
+
+    function update() {
         itemsChanged();
         pluginService?.requestLauncherUpdate(pluginId);
     }
@@ -88,8 +93,11 @@ Scope {
     function getItems(query) {
         const text = query ?? "";
         const parsed = root.parse(text);
-        if (parsed.filter === "" && parsed.input === null && !root.armed)
+        // Once: the answer makes DMS ask for the items again.
+        if (!root.asked) {
+            root.asked = true;
             rextile.refresh();
+        }
         if (root.armed && root.armed.filter !== parsed.filter)
             root.armed = null;
 
@@ -132,17 +140,16 @@ Scope {
         rextile.run(action, input ?? "");
     }
 
-    // Opened with a query, it needs the actions too. Escape, or a click elsewhere, forgets what was
-    // asked.
+    // Escape, or a click elsewhere, forgets what was asked.
     Connections {
         target: PopoutService.dankLauncherV2Modal
 
         function onSpotlightOpenChanged() {
             if (root.reopening)
                 return;
-            if (PopoutService.dankLauncherV2Modal.spotlightOpen)
-                rextile.refresh();
-            else
+            // On opening too: DMS also asks for the items after closing.
+            root.asked = false;
+            if (!PopoutService.dankLauncherV2Modal.spotlightOpen)
                 root.armed = null;
         }
     }
