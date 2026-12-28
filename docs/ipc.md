@@ -1,7 +1,7 @@
 # rextile for bars, shells and scripts
 
 Everything a front-end needs comes from the `rextile` command; no front-end needs logic of
-its own. The DMS plugin in `share/dms/` uses only what is described here.
+its own. The DUX shell plugin in `share/dms/` uses only what is described here.
 
 ## State
 

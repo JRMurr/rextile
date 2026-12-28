@@ -82,7 +82,7 @@ cd rextile
 cargo build --release
 install -Dm755 target/release/rextile share/rex-or -t ~/.local/bin
 install -Dm644 share/binds.lua -t ~/.local/share/rextile
-cp -r share/dms ~/.local/share/rextile/ # only for DankMaterialShell
+cp -r share/dms ~/.local/share/rextile/ # only for DUX shell
 
 # Not if you use Ghostty.
 cargo build --release -p rextile-term

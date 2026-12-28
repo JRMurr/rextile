@@ -9,6 +9,6 @@ one on Hyprland, a regular one on sway. Your programs run in the Rex server, so 
 restarting rextile doesn't stop them.
 
 It also has a bar widget that shows which tabs need you, and a launcher mode, both for
-DankMaterialShell. Other bars can read the same data as JSON.
+DUX shell. Other bars can read the same data as JSON.
 
 Start with [Install](install.md). The source is [on GitHub](https://github.com/JRMurr/rextile).
