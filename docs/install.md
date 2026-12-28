@@ -17,7 +17,7 @@ rextile needs the address of your Rex server, which depends on how you run it:
 | `systemctl enable rex.service` (shared server) | `unix:///run/rex/server.sock` |
 | Login server | `unix:///run/user/<user id>/rex/server.sock` |
 
-`id -u` prints your user ID. To use the server at `/run/rex`, you must be in the `rex` group. To check
+To use the server at `/run/rex`, you must be in the `rex` group. To check
 an address, list its sessions:
 
 ```sh
