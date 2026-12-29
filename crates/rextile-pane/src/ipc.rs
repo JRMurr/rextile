@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use rextile_vt::copying::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -76,6 +77,10 @@ pub enum Request {
     Minimize,
     /// Bring back the layer minimized last in the focused tab, else in the last shown one.
     Restore,
+    /// Have the focused window do this in its copy mode.
+    CopyMode(Operation),
+    /// What the window of this block is to do, from now on, as bare lines.
+    Operations(String),
     /// A pane's window has another size, which its window manager doesn't tell.
     Resized,
 }

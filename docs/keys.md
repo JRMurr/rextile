@@ -22,6 +22,7 @@ hl.bind("SUPER + F", rex.either(rex.float(), hl.dsp.window.float({ action = "tog
 hl.bind("SUPER + Z", rex.either(rex.zoom(), hl.dsp.window.fullscreen({ mode = "maximized" })))
 hl.bind("SUPER + M", rex.minimize())
 hl.bind("SUPER + SHIFT + M", rex.restore())
+hl.bind("SUPER + SHIFT + C", rex.copy_mode())
 hl.bind("SUPER + R", hl.dsp.exec_cmd("rextile menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("rextile toggle"))
 
@@ -52,6 +53,7 @@ bindsym $mod+t exec rextile send
 bindsym $mod+f exec rex-or float -- floating toggle
 bindsym $mod+m exec rextile minimize
 bindsym $mod+Shift+m exec rextile restore
+bindsym $mod+Shift+c exec rex-or copy-mode -- reload
 bindsym $mod+r exec rextile menu
 bindsym $mod+grave exec rextile toggle
 ```

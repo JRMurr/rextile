@@ -4836,6 +4836,7 @@ dependencies = [
  "ghostty-vt-sys",
  "hegeltest",
  "png",
+ "serde",
 ]
 
 [[package]]

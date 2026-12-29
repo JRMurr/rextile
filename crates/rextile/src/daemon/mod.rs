@@ -14,6 +14,7 @@ mod kind;
 mod last;
 mod launch;
 mod open;
+mod operate;
 mod plan;
 mod prompts;
 mod reader;
@@ -49,6 +50,7 @@ use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
 use launch::kill_terminal;
+use operate::Operated;
 use plan::{Action, Known, Pane, World, adopted, plan};
 use prompts::{Prompts, Reply};
 use reader::{News, Read, Up};
@@ -93,6 +95,7 @@ struct Daemon {
     prompts: Prompts,
     /// Where actions go once they ran, for what they queued.
     finished: mpsc::UnboundedSender<Finished>,
+    operated: Operated,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
@@ -167,6 +170,7 @@ async fn run_in(
         endings: Endings::default(),
         prompts: Prompts::default(),
         finished,
+        operated: Operated::default(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
         told: None,

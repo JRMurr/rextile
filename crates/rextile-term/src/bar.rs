@@ -1,12 +1,14 @@
 //! The line over a window that takes the keyboard: a search, or a question.
 
 use gpui::Keystroke;
-use rextile_vt::search::Step;
+use rextile_vt::{copying::Direction, search::Step};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Bar {
     /// What to find.
     Find(String),
+    /// What to go to in copy mode, and which way.
+    Search(Direction, String),
     /// Whether to paste this.
     Paste(String),
 }
@@ -19,6 +21,8 @@ pub enum Act {
     /// Find what the bar has now.
     Find,
     Step(Step),
+    /// Go to what the bar has.
+    Search,
     Paste,
 }
 
@@ -29,6 +33,11 @@ impl Bar {
         }
         match self {
             Self::Find(needle) => find(needle, key),
+            Self::Search(..) if key.key == "enter" => Act::Search,
+            Self::Search(_, needle) => {
+                find(needle, key);
+                Act::Nothing
+            }
             Self::Paste(_) if key.key == "enter" => Act::Paste,
             Self::Paste(_) => Act::Nothing,
         }
@@ -95,6 +104,16 @@ mod tests {
         let mut bar = Bar::Find("o".into());
         assert_eq!(press(&mut bar, "enter"), Act::Step(Step::Older));
         assert_eq!(press(&mut bar, "shift-enter"), Act::Step(Step::Newer));
+        assert_eq!(press(&mut bar, "escape"), Act::Close);
+    }
+
+    #[test]
+    fn a_search_in_copy_mode_waits_for_enter() {
+        let mut bar = Bar::Search(Direction::Backward, String::new());
+        assert_eq!(press(&mut bar, "o"), Act::Nothing);
+        assert_eq!(press(&mut bar, "up"), Act::Nothing);
+        assert_eq!(bar, Bar::Search(Direction::Backward, "o".into()));
+        assert_eq!(press(&mut bar, "enter"), Act::Search);
         assert_eq!(press(&mut bar, "escape"), Act::Close);
     }
 

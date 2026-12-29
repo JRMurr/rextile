@@ -56,6 +56,45 @@ Pasting an image puts it on the pane's machine and types its path, which is how 
 takes one. Files dropped on a pane go the same way, and those dropped on Rex's file browser are
 copied to its folder; pasting files copied in a file manager does the same.
 
+## Copy mode
+
+`rextile copy-mode` starts it in the focused pane; [bind a key](keys.md) to it. The pane then shows
+its text as it was, scrollback included, until you copy or leave. Output isn't lost: it shows
+afterwards.
+
+The keys are those of Rex's own app:
+
+| Key | Does |
+| --- | --- |
+| `h` `j` `k` `l`, arrows | Moves by a character or row |
+| `w` `b` `e`, `W` `B` `E` | Moves by a word, or by what is between blanks |
+| `0` `^` `$`, `Home` `End` | Goes to the line's start, first character or end |
+| `H` `M` `L` | Goes to the top, middle or bottom of the screen |
+| `g` `G` | Goes to the start or end of the scrollback |
+| `Ctrl+U` / `Ctrl+D` | Moves half a page |
+| `Ctrl+B` / `Ctrl+F`, `PageUp` / `PageDown` | Moves a page |
+| `Ctrl+Y` / `Ctrl+E` | Scrolls a row |
+| `{` `}` | Goes to the blank line before or after |
+| `%` | Goes to the matching bracket |
+| `f` `F` `t` `T`, then a character | Goes to it in the line, or right before it |
+| `;` `,` | Repeats that, or goes back |
+| `/` `?`, then text and `Enter` | Searches down or up |
+| `n` `N` | Repeats that, or goes back |
+| `1` to `9` | Begins a count for the next move |
+| `v` `V` `Ctrl+V` | Selects characters, lines or a block; again to stop |
+| `Shift` + arrows, `Home`, `End`, `PageUp`, `PageDown` | Moves and selects |
+| `Alt+Shift+Left` / `Alt+Shift+Right` | Selects by a word |
+| `o` | Goes to the selection's other end |
+| `y`, `Enter`, `Ctrl+Shift+C` | Copies the selection and leaves |
+| `D` | Copies to the end of the line and leaves |
+| `Escape`, `q` | Leaves |
+
+A line that wraps counts as one, except for `j` and `k`. What the mouse selects, the keys go on
+from.
+
+For scripts, `rextile copy-mode` also takes the name of one of Rex's `pane.copy_mode` actions and
+its arguments: `rextile copy-mode move '{"to": "history_top"}'`.
+
 ## Themes and Ghostty's config
 
 It runs without Ghostty, but takes its themes: the built-in ones if Ghostty is installed, those

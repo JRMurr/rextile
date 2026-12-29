@@ -19,9 +19,11 @@ use rextile_pane::{
     call::Call,
     drag::{Files, News, Offer, Part, Place, Role as Drags, part},
     ipc::{self, Open, Request},
+    operate,
     session::{Change, arrival, change, labels},
 };
 use rextile_vt::{
+    copying::Operation,
     drag::Cell,
     theme::{RgbColor, Theme},
 };
@@ -60,6 +62,8 @@ pub enum Update {
     Said(String),
     /// Why something the user asked for wasn't done.
     Failed(String),
+    /// For the window's copy mode.
+    Operate(Operation),
     /// The block is gone; nothing follows.
     Closed,
 }
@@ -137,6 +141,11 @@ pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
     };
     tokio::spawn(asker.answer(asked));
     tokio::spawn(tell_resizes(looks.size.clone()));
+    tokio::spawn(take_operations(
+        block.id.clone(),
+        updates.downgrade(),
+        looks.size.clone(),
+    ));
     let link = Link {
         server,
         block,
@@ -415,6 +424,29 @@ async fn tell_resizes(mut size: watch::Receiver<Cells>) {
         }
         // The daemon may be away.
         let _ = ipc::send(&Request::Resized).await;
+    }
+}
+
+/// Pass on what the daemon asks of the window, until that is gone.
+async fn take_operations(
+    block: String,
+    updates: mpsc::WeakSender<Update>,
+    mut size: watch::Receiver<Cells>,
+) {
+    let mut asked = operate::Asked::of(block);
+    let pass = async {
+        loop {
+            let operation = asked.next().await;
+            if let Some(updates) = updates.upgrade() {
+                // Fails once the window is gone.
+                let _ = updates.send(Update::Operate(operation)).await;
+            }
+        }
+    };
+    let gone = async { while size.changed().await.is_ok() {} };
+    tokio::select! {
+        () = pass => {}
+        () = gone => {}
     }
 }
 

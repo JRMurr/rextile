@@ -4,4 +4,5 @@ pub mod call;
 pub mod drag;
 pub mod ipc;
 mod mount;
+pub mod operate;
 pub mod session;

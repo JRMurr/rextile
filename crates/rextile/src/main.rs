@@ -24,6 +24,7 @@ use rextile_pane::ipc::{
     self, MoveTab, Native, NewHost, NewSession, Open, Place, Rename, Request, RunAction,
     SendWindow, Side,
 };
+use rextile_pane::operate;
 use rextile_vt::{input, queries, screen, title, tty};
 #[cfg(test)]
 use rextile_wm::testing;
@@ -129,6 +130,16 @@ enum Command {
     Minimize,
     /// Bring back the pane minimized last in the focused tab, or in the one shown last.
     Restore,
+    /// Select and copy text in the focused pane by keyboard. In rextile-term only.
+    CopyMode {
+        /// Another step than entering it, named as in Rex's `pane.copy_mode` actions, such as
+        /// `move`; `copy` is `pane.copy`.
+        #[arg(default_value = "enter")]
+        operation: String,
+        /// The action's arguments, in JSON.
+        #[arg(value_parser = json)]
+        args: Option<serde_json::Value>,
+    },
     /// List the ports panes' programs listen on.
     Ports {
         #[arg(long)]
@@ -244,6 +255,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Zoom => Request::Zoom,
         Command::Minimize => Request::Minimize,
         Command::Restore => Request::Restore,
+        Command::CopyMode { operation, args } => {
+            Request::CopyMode(operate::operation(&operation, &args.unwrap_or_default())?)
+        }
         Command::Ports { json } => return print_ports(ipc::send(&Request::Ports).await?, json),
         Command::Open { block, url } => Request::Open(Open {
             block,
@@ -290,6 +304,11 @@ async fn run(cli: Cli) -> Result<()> {
         }
     };
     ipc::send(&request).await.map(drop)
+}
+
+/// On its own, clap takes JSON for a string.
+fn json(text: &str) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_str(text)
 }
 
 /// The Rex endpoint and the config, for the commands that talk to Rex.
@@ -378,4 +397,22 @@ fn print_list(list: serde_json::Value, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_step_of_copy_mode_takes_json() {
+        let to_top = r#"{"to": "history_top"}"#;
+        let cli = Cli::try_parse_from(["rextile", "copy-mode", "move", to_top]).unwrap();
+        let Command::CopyMode { args, .. } = cli.command else {
+            panic!("another command");
+        };
+        assert_eq!(args, Some(json!({"to": "history_top"})));
+        assert!(Cli::try_parse_from(["rextile", "copy-mode", "move", "{"]).is_err());
+    }
 }

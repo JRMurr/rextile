@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, watch};
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::client_actions::Finished;
+use super::operate;
 use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
@@ -120,6 +121,10 @@ impl Daemon {
                 tokio::spawn(stream_events(self.events.subscribe(), lines, write));
                 return Ok(());
             }
+            Ok(Request::Operations(block)) => {
+                tokio::spawn(operate::stream(self.operated.add(block), lines, write));
+                return Ok(());
+            }
             // Forwarding and copying take a while: the daemon goes on meanwhile.
             Ok(Request::Open(open)) => {
                 let opening = self.opening(open);
@@ -181,7 +186,9 @@ impl Daemon {
                 self.look().await?;
                 Ok(self.list())
             }
-            Request::Subscribe | Request::Events => unreachable!("serve streams the state"),
+            Request::Subscribe | Request::Events | Request::Operations(_) => {
+                unreachable!("serve streams these")
+            }
             Request::Show(layer) if self.sessions.minimized(&layer).is_some() => {
                 self.bring_back(&layer).await
             }
@@ -204,6 +211,7 @@ impl Daemon {
             Request::Zoom => self.toggle_zoom(self.focused_block().await?).await,
             Request::Minimize => self.minimize().await,
             Request::Restore => self.restore().await,
+            Request::CopyMode(operation) => self.operate(operation).await,
             Request::Resized => {
                 unless_lost(self.rearranged().await)?;
                 Ok(Value::Null)

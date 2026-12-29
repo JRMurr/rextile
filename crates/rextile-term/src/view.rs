@@ -1,5 +1,7 @@
 //! One block in a window: draws its terminal, and gives it the keyboard, mouse and clipboard.
 
+mod copying;
+
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -17,6 +19,7 @@ use rex_client::apc::{Piece, Splitter};
 use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
     arrival::Arrival,
+    copying::{Copying, Direction},
     drag::Cell,
     grid::{
         Beat, ClipboardLocation, Copy, Did, Focus, Grid, Rule, Ruled, ScrollViewport, Size,
@@ -92,6 +95,8 @@ pub struct View {
     stream: Stream,
     /// What the window shows: the last stream's, until the next one's snapshot is whole.
     grid: Option<Grid>,
+    /// Shown in its place while copy mode is on.
+    copying: Option<Copying>,
     gallery: Gallery,
     /// Whether the next frame of a moving picture is awaited.
     playing: bool,
@@ -215,6 +220,7 @@ impl View {
                 arrival: Arrival::default(),
             },
             grid: None,
+            copying: None,
             gallery: Gallery::default(),
             playing: false,
             waiting: false,
@@ -293,6 +299,7 @@ impl View {
                 }),
                 Err(err) => {
                     self.grid = None;
+                    self.copying = None;
                     self.stream = Stream::Failed(format!("{err:#}"));
                 }
             },
@@ -309,6 +316,7 @@ impl View {
             }
             Update::Said(what) => self.notice = Some(Notice::Said(what)),
             Update::Failed(why) => self.notice = Some(Notice::Failed(why)),
+            Update::Operate(operation) => self.operate(operation, cx),
             Update::Closed => window.remove_window(),
         }
     }
@@ -449,6 +457,10 @@ impl View {
 
     /// Whether a key was for the window.
     fn keep(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.copying.is_some() && self.bar.is_none() {
+            self.copy_key(key, cx);
+            return true;
+        }
         match self.bindings.find(key) {
             Some(Does::Act(shortcut)) => {
                 self.act(shortcut, cx);
@@ -470,6 +482,11 @@ impl View {
             Act::Nothing => {}
             Act::Close => self.close(),
             Act::Find => self.find(),
+            Act::Search => {
+                if let Some(Bar::Search(direction, needle)) = self.bar.take() {
+                    self.search_copy(direction, &needle);
+                }
+            }
             Act::Step(step) => {
                 if let Some(grid) = &mut self.grid {
                     report("searching", grid.step(step));
@@ -522,6 +539,10 @@ impl View {
             Shortcut::PageDown => self.scroll(ScrollViewport::Delta(page), cx),
             Shortcut::Top => self.scroll(ScrollViewport::Top, cx),
             Shortcut::Bottom => self.scroll(ScrollViewport::Bottom, cx),
+            Shortcut::Find if self.copying.is_some() => {
+                self.bar = Some(Bar::Search(Direction::Backward, String::new()));
+                cx.notify();
+            }
             Shortcut::Find => {
                 if !matches!(self.bar, Some(Bar::Find(_))) {
                     self.bar = Some(Bar::Find(String::new()));
@@ -547,24 +568,37 @@ impl View {
         if let Some(grid) = &mut self.grid {
             report("the colors", grid.recolor(self.theme.clone()));
         }
+        if let Some(copying) = &mut self.copying {
+            let grid = copying.grid_mut();
+            report("the colors", grid.recolor(self.theme.clone()));
+        }
         cx.notify();
     }
 
     fn scroll(&mut self, to: ScrollViewport, cx: &mut Context<Self>) {
+        // Its cursor stays in view.
+        if self.copying.is_some() {
+            return;
+        }
         if let Some(grid) = &mut self.grid {
             grid.scroll(to);
             cx.notify();
         }
     }
 
+    fn shown(&self) -> Option<&Grid> {
+        let copy = self.copying.as_ref().map(Copying::grid);
+        copy.or(self.grid.as_ref())
+    }
+
     fn selected(&self) -> Option<String> {
-        let text = self.grid.as_ref()?.selected().ok()??;
+        let text = self.shown()?.selected().ok()??;
         Some(text).filter(|text| !text.is_empty())
     }
 
     /// Files copied in a file manager go the way of dropped ones.
     fn paste_copied(&mut self, cx: &mut Context<Self>) {
-        let finding = matches!(self.bar, Some(Bar::Find(_)));
+        let finding = matches!(self.bar, Some(Bar::Find(_) | Bar::Search(..)));
         if finding || !copied::is_there() {
             self.paste(cx.read_from_clipboard(), cx);
             return;
@@ -602,10 +636,13 @@ impl View {
         let Some(item) = item else {
             return;
         };
-        if let Some(Bar::Find(needle)) = &mut self.bar {
+        if let Some(Bar::Find(needle) | Bar::Search(_, needle)) = &mut self.bar {
             bar::insert(needle, &item.text().unwrap_or_default());
             self.find();
             cx.notify();
+            return;
+        }
+        if self.copying.is_some() {
             return;
         }
         self.scroll(ScrollViewport::Bottom, cx);
@@ -657,13 +694,15 @@ impl View {
             return;
         }
 
-        let Some(grid) = &mut self.grid else {
-            return;
+        let time = self.opened.elapsed();
+        let told = match (&mut self.copying, &mut self.grid) {
+            (Some(copying), _) => copying.mouse(motion, self.spot, time),
+            (None, Some(grid)) => grid.mouse(motion, self.spot, time),
+            (None, None) => return,
         };
-        let told = grid.mouse(motion, self.spot, self.opened.elapsed());
         self.told(told, cx);
 
-        let past = self.grid.as_ref().is_some_and(is_dragged_past);
+        let past = self.shown().is_some_and(is_dragged_past);
         if past && !self.scrolling {
             self.scrolling = true;
             self.drag_on(cx);
@@ -672,7 +711,7 @@ impl View {
 
     /// The link that a click where the mouse is opens.
     fn link(&self) -> Option<Link> {
-        self.grid.as_ref()?.link(self.spot).ok()?
+        self.shown()?.link(self.spot).ok()?
     }
 
     /// Whether the mouse is on a link, whose clicks nothing else hears of.
@@ -698,7 +737,7 @@ impl View {
 
     /// Links show while Ctrl is held.
     fn held(&mut self, held: &Modifiers, cx: &mut Context<Self>) {
-        self.spot.mods = mods(held);
+        self.spot.mods = self.mouse_mods(mods(held));
         cx.notify();
     }
 
@@ -708,12 +747,17 @@ impl View {
             loop {
                 cx.background_executor().timer(DRAG_SCROLL).await;
                 let on = view.update(cx, |view, cx| {
-                    view.scrolling = view.grid.as_ref().is_some_and(is_dragged_past);
-                    if let Some(grid) = view.grid.as_mut().filter(|_| view.scrolling) {
-                        let _ = grid.tick(view.spot);
-                        cx.notify();
+                    view.scrolling = view.shown().is_some_and(is_dragged_past);
+                    if !view.scrolling {
+                        return false;
                     }
-                    view.scrolling
+                    let _ = match (&mut view.copying, &mut view.grid) {
+                        (Some(copying), _) => copying.tick(view.spot),
+                        (None, Some(grid)) => grid.tick(view.spot),
+                        (None, None) => Ok(()),
+                    };
+                    cx.notify();
+                    true
                 });
                 if !matches!(on, Ok(true)) {
                     return;
@@ -732,7 +776,10 @@ impl View {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y / metrics.cell.height * TOUCHPAD_SPEED,
         };
-        let told = grid.wheel(lines.into(), self.spot);
+        let told = match &mut self.copying {
+            Some(copying) => copying.wheel(lines.into()).map(|()| Told::Redraw),
+            None => grid.wheel(lines.into(), self.spot),
+        };
         self.told(told, cx);
     }
 
@@ -756,7 +803,7 @@ impl View {
         let from = |at: Pixels, origin: Pixels| f64::from((at - origin).as_f32() * scale);
         Spot {
             at: (from(at.x, self.origin.x), from(at.y, self.origin.y)),
-            mods: mods(held),
+            mods: self.mouse_mods(mods(held)),
         }
     }
 
@@ -803,6 +850,9 @@ impl View {
         if self.link().is_some() {
             return CursorStyle::PointingHand;
         }
+        if self.copying.is_some() {
+            return CursorStyle::IBeam;
+        }
         let terminal = self.grid.as_ref().map(Grid::terminal);
         match terminal.map(|terminal| terminal.is_mouse_tracking()) {
             Some(Ok(true)) => CursorStyle::Arrow,
@@ -844,13 +894,16 @@ impl View {
         if let Some(grid) = &mut self.grid {
             grid.resize(size)?;
         }
+        if let Some(copying) = &mut self.copying {
+            copying.resize(size)?;
+        }
         Ok(())
     }
 
     /// Move pictures on, and draw again when the next one of them moves.
     fn play(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let now = self.opened.elapsed();
-        let Some(grid) = &mut self.grid else {
+        let Some(grid) = shown_mut(&mut self.copying, &mut self.grid) else {
             return Ok(());
         };
         let Some(due) = grid.play(now)? else {
@@ -876,7 +929,7 @@ impl View {
 
     /// Show what a program has redrawn once it takes too long.
     fn wait(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        let held = self.grid.as_ref().map_or(Ok(None), Grid::held)?;
+        let held = self.shown().map_or(Ok(None), Grid::held)?;
         let Some(left) = held.filter(|_| !self.waiting) else {
             return Ok(());
         };
@@ -896,7 +949,7 @@ impl View {
 
     /// Draw again when a blinking cursor next goes or comes.
     fn blink(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        let Some(grid) = &mut self.grid else {
+        let Some(grid) = self.shown() else {
             return Ok(());
         };
         if self.blinking || !grid.blinks() {
@@ -919,7 +972,8 @@ impl View {
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<()> {
         let link = self.link();
-        let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
+        let grid = shown_mut(&mut self.copying, &mut self.grid);
+        let (Some(grid), Some((_, metrics))) = (grid, &self.metrics) else {
             return Ok(());
         };
         grid.beat(beat(self.lit.elapsed()));
@@ -963,6 +1017,7 @@ impl View {
         // A search is mostly after what is at the bottom.
         let line = match self.bar {
             Some(Bar::Find(_)) => line.top_0().right_0(),
+            _ if self.copying.is_some() => line.top_0().right_0(),
             _ => line.bottom_0().left_0(),
         };
         line.px_2()
@@ -983,6 +1038,8 @@ impl View {
                 let Found { at, of } = found.unwrap_or_default();
                 vec![format!("Find: {needle}▏ {at}/{of}")]
             }
+            Bar::Search(Direction::Forward, needle) => vec![format!("/{needle}▏")],
+            Bar::Search(Direction::Backward, needle) => vec![format!("?{needle}▏")],
             Bar::Paste(text) => {
                 let count = text.lines().count();
                 let shown = text.lines().take(LINES_SHOWN).map(Into::into);
@@ -1059,8 +1116,11 @@ impl Render for View {
             (None, Some(Notice::Failed(why))) => {
                 Some(self.line().text_color(self.problem()).child(why.clone()))
             }
-            (None, None) if away => Some(self.line().child(AWAY)),
-            (None, None) => None,
+            (None, None) => {
+                let copying = self.copy_label().map(SharedString::from);
+                let said = copying.or(away.then(|| AWAY.into()));
+                said.map(|said| self.line().child(said))
+            }
         };
         let veil = hsla(self.theme.background).opacity(FADED);
         let veil = away.then(|| div().absolute().inset_0().bg(veil));
@@ -1139,6 +1199,14 @@ pub fn scheme(appearance: WindowAppearance) -> Scheme {
         WindowAppearance::Light | WindowAppearance::VibrantLight => Scheme::Light,
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Scheme::Dark,
     }
+}
+
+fn shown_mut<'a>(
+    copying: &'a mut Option<Copying>,
+    grid: &'a mut Option<Grid>,
+) -> Option<&'a mut Grid> {
+    let copy = copying.as_mut().map(Copying::grid_mut);
+    copy.or(grid.as_mut())
 }
 
 fn report(what: &str, done: Result<()>) {
