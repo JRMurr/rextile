@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Commits a new version: release VERSION. Doesn't tag or push, which is what publishes it.
+# Commits a new version, with its notes in CHANGELOG.md: release VERSION. Doesn't tag or push, which
+# is what publishes it.
 set -euo pipefail
 
 version=${1:?usage: dev release VERSION, such as 0.2.0}
@@ -7,8 +8,12 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
     echo "not a version: $version" >&2
     exit 2
 fi
-if [[ -n $(jj diff --summary) ]]; then
-    echo "commit your changes first" >&2
+if [[ -n $(jj diff --summary '~CHANGELOG.md') ]]; then
+    echo "commit your changes first, besides CHANGELOG.md" >&2
+    exit 1
+fi
+if ! grep -qE "^## ${version//./\\.}\$" CHANGELOG.md; then
+    echo "CHANGELOG.md has no section '## $version': /release-notes $version in Claude Code drafts one" >&2
     exit 1
 fi
 
