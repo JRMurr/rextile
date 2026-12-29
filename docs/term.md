@@ -12,7 +12,7 @@ services.rextile.term = {
 };
 ```
 
-Elsewhere, [build it](install.md#other-distros) and set `term` in the [config](config.md), with
+Elsewhere, [install it](install.md#other-distros) and set `term` in the [config](config.md), with
 options if you like: `term = "rextile-term --font 'Fira Code' --theme Nord"`.
 
 ## Keys and mouse

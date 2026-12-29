@@ -146,6 +146,10 @@ in
     description = "serve the docs, built again at each change";
   } ''${pkgs.mdbook}/bin/mdbook serve "$@"'';
 
+  dist = command "dist" {
+    description = "cargo-dist, which packs releases: dev dist generate, dev dist plan";
+  } ''${pkgs.cargo-dist}/bin/dist "$@"'';
+
   crates = command "crates" {
     description = "write Cargo.nix again, after Cargo.lock changed";
   } "nix run .#crate2nix -- generate --no-embed-lib";

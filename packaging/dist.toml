@@ -1,0 +1,13 @@
+# One package, so that one archive has all of rextile.
+[package]
+name = "rextile"
+description = "Rex's panes as windows of Hyprland or sway"
+# Cargo.toml's: build.sh checks it.
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/JRMurr/rextile"
+binaries = ["rextile", "rextile-term", "rextile-mount", "rex-or"]
+build-command = ["./build.sh"]
+
+[dist]
+include = ["../share/binds.lua", "../share/dms", "../share/rextile.service"]

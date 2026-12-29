@@ -68,10 +68,40 @@ daemon starts with `graphical-session.target`, which your session must reach.
 
 ## Other distros
 
-There are no packages for other distros. rextile has only been tested on NixOS, but should work on
-others.
+rextile has only been tested on NixOS, but should work on others.
 
-Build it from source. You need git, a C compiler, [rustup](https://rustup.rs) and
+### Prebuilt binaries
+
+Each [release](https://github.com/JRMurr/rextile/releases) has an archive for x86_64, with glibc 2.35
+or newer (Ubuntu 22.04's). In it are:
+
+| File | What it is |
+| --- | --- |
+| `rextile` | The daemon and its commands |
+| `rextile-term` | [rextile's terminal](term.md); not needed with Ghostty |
+| `rextile-mount` | Optional, for [dragging files out of other machines](mount.md) |
+| `rex-or` | For [key bindings](keys.md#sway) in sway |
+| `binds.lua` | For [key bindings](keys.md#hyprland) in Hyprland |
+| `dms` | The [DUX shell](bars.md#dux-shell) plugin |
+| `rextile.service` | Starts the daemon with systemd |
+
+Put them where you like, with the programs on your session's `PATH`. For example:
+
+```sh
+curl -LsSf https://github.com/JRMurr/rextile/releases/latest/download/rextile-x86_64-unknown-linux-gnu.tar.xz | tar -xJ
+cd rextile-x86_64-unknown-linux-gnu
+sudo install -Dm755 rextile rextile-term rextile-mount rex-or -t /usr/local/bin
+sudo install -Dm644 binds.lua -t /usr/local/share/rextile
+sudo install -Dm644 dms/* -t /usr/local/share/rextile/dms
+sudo install -Dm644 rextile.service -t /etc/systemd/user
+```
+
+`rextile-term` also needs Wayland, xkbcommon, Fontconfig, FreeType and Vulkan, which most desktops
+have. Then [set it up](#set-it-up).
+
+### From source
+
+You need git, a C compiler, [rustup](https://rustup.rs) and
 [Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library rextile uses.
 `rextile-term` also needs the development packages of Wayland, xkbcommon, Fontconfig and FreeType.
 The build takes a few minutes.
@@ -88,6 +118,8 @@ cp -r share/dms ~/.local/share/rextile/ # only for DUX shell
 cargo build --release -p rextile-term
 install -Dm755 target/release/rextile-term -t ~/.local/bin
 ```
+
+### Set it up
 
 Put your server's address in `~/.config/rextile/config.toml`:
 
@@ -109,6 +141,13 @@ end)
 ```
 # sway config
 exec rextile daemon
+```
+
+Or, if your session starts systemd's `graphical-session.target`, as with
+[uwsm](https://github.com/Vladimir-csp/uwsm), use the service:
+
+```sh
+systemctl --user enable --now rextile
 ```
 
 Next: [key bindings](keys.md), then [first steps](usage.md).

@@ -5,8 +5,8 @@ it did before everywhere else.
 
 ## Hyprland
 
-`binds.lua` has the helpers. If you built rextile yourself, it is in `~/.local/share/rextile/`, and
-`dofile` needs the full path. In a Nix config, it is
+`binds.lua` has the helpers. Without Nix, it is where you put it when you installed rextile,
+and `dofile` needs the full path. In a Nix config, it is
 `${config.services.rextile.package}/share/rextile/binds.lua`.
 
 ```lua
