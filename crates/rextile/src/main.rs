@@ -164,6 +164,9 @@ enum Command {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Have the next keys do what Rex's configuration file binds them to with `rex.bind`, in the
+    /// focused pane. In rextile-term only.
+    RexKey,
     /// Ask a question that an action asked; the daemon opens windows with it.
     #[command(hide = true)]
     Prompt { key: String },
@@ -265,6 +268,7 @@ async fn run(cli: Cli) -> Result<()> {
             back: None,
         }),
         Command::Run { name, host } => Request::Run(RunAction { name, host }),
+        Command::RexKey => Request::RexKey,
         Command::Prompt { key } => return prompt::run(key).await,
         Command::Forwards { json } => {
             return print_forwards(ipc::send(&Request::Forwards).await?, json);

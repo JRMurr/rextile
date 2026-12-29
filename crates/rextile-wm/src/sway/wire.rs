@@ -15,6 +15,7 @@ pub enum Kind {
     GetWorkspaces = 1,
     Subscribe = 2,
     GetTree = 4,
+    GetBindingState = 12,
 }
 
 pub const WORKSPACE_EVENT: u32 = 0x8000_0000;

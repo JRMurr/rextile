@@ -81,6 +81,11 @@ pub enum Request {
     CopyMode(Operation),
     /// What the window of this block is to do, from now on, as bare lines.
     Operations(String),
+    /// Have the focused window take the next keys for Rex's key bindings.
+    RexKey,
+    /// The window of this block waits for them: the window manager's binds are off until it sends
+    /// a [`Chosen`](crate::leader::Chosen) or hangs up.
+    Wait(String),
     /// A pane's window has another size, which its window manager doesn't tell.
     Resized,
 }

@@ -1,4 +1,4 @@
-//! The windows that can be asked to do something in their copy mode: those of `rextile-term`.
+//! The windows that can be asked to do something: those of `rextile-term`.
 
 use std::collections::BTreeMap;
 
@@ -9,26 +9,31 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 
 use super::Daemon;
+use rextile_pane::operate::Task;
 use rextile_vt::copying::Operation;
 
-const NOT_THERE: &str = "the pane has no copy mode: only rextile-term's windows do, not Ghostty's";
+const NOT_THERE: &str = "only rextile-term's windows can do this, not Ghostty's";
 
-/// Where to send each window's operations, by block.
+/// Where to send each window's tasks, by block.
 #[derive(Default)]
-pub struct Operated(BTreeMap<String, mpsc::UnboundedSender<Operation>>);
+pub struct Operated(BTreeMap<String, mpsc::UnboundedSender<Task>>);
 
 impl Operated {
     /// Take on a block's window, in place of one it had.
-    pub fn add(&mut self, block: String) -> mpsc::UnboundedReceiver<Operation> {
+    pub fn add(&mut self, block: String) -> mpsc::UnboundedReceiver<Task> {
         self.0.retain(|_, window| !window.is_closed());
         let (window, asked) = mpsc::unbounded_channel();
         self.0.insert(block, window);
         asked
     }
 
-    pub fn send(&self, block: &str, operation: Operation) -> Result<()> {
-        let window = self.0.get(block).context(NOT_THERE)?;
-        window.send(operation).context(NOT_THERE)
+    pub fn send(&self, block: &str, task: Task) -> Result<()> {
+        self.window(block)?.send(task).ok().context(NOT_THERE)
+    }
+
+    pub fn window(&self, block: &str) -> Result<mpsc::UnboundedSender<Task>> {
+        let window = self.0.get(block).filter(|window| !window.is_closed());
+        window.cloned().context(NOT_THERE)
     }
 }
 
@@ -36,27 +41,27 @@ impl Daemon {
     /// Have the focused window do something in its copy mode.
     pub(super) async fn operate(&self, operation: Operation) -> Result<Value> {
         let (_, block) = self.focused_block().await?;
-        self.operated.send(&block, operation)?;
+        self.operated.send(&block, Task::Copying(operation))?;
         Ok(Value::Null)
     }
 }
 
-/// Write each operation to its window, until that leaves.
+/// Write each task to its window, until that leaves.
 pub async fn stream(
-    mut asked: mpsc::UnboundedReceiver<Operation>,
+    mut asked: mpsc::UnboundedReceiver<Task>,
     mut requests: Lines<BufReader<OwnedReadHalf>>,
     mut window: OwnedWriteHalf,
 ) -> Result<()> {
     loop {
-        let operation = tokio::select! {
-            operation = asked.recv() => operation,
+        let task = tokio::select! {
+            task = asked.recv() => task,
             // It has nothing more to ask: this is it hanging up.
             _ = requests.next_line() => None,
         };
-        let Some(operation) = operation else {
+        let Some(task) = task else {
             return Ok(());
         };
-        let line = serde_json::to_string(&operation)? + "\n";
+        let line = serde_json::to_string(&task)? + "\n";
         window.write_all(line.as_bytes()).await?;
     }
 }
@@ -88,8 +93,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let line = timeout(PATIENCE, asked.next_line()).await.unwrap();
-        let told: Operation = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
-        assert_eq!(told, Operation::Enter);
+        let told: Task = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+        assert_eq!(told, Task::Copying(Operation::Enter));
 
         drop((asked, _open));
         let gone = async { while ask().await.is_ok() {} };

@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::Daemon;
@@ -19,7 +19,20 @@ use rextile_pane::ipc::RunAction;
 const PATIENCE: Duration = Duration::from_secs(2);
 /// What an action is told it was run from. Many queue what the client is to do only for this or a
 /// key, and call `client.perform` otherwise.
-const ORIGIN: &str = "palette";
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Palette,
+    Key,
+}
+
+impl Origin {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Palette => "palette",
+            Self::Key => "key",
+        }
+    }
+}
 
 impl Daemon {
     /// Asks every host for its actions, apart from the daemon. One that doesn't answer in time is
@@ -54,13 +67,24 @@ impl Daemon {
                 found.with_context(|| format!("no host {label}"))?
             }
         };
+        // Without one, it runs on nothing in particular.
+        let focused = self.focused_block().await.ok();
+        self.starting(host, (&name, Value::Null), Origin::Palette, focused)
+    }
+
+    /// Runs an action with its arguments on a pane, if `host` has that, apart from the daemon.
+    pub(super) fn starting(
+        &self,
+        host: &str,
+        (name, args): (&str, Value),
+        origin: Origin,
+        pane: Option<(String, String)>,
+    ) -> Result<impl Future<Output = Result<Ran>> + use<>> {
         let away = || format!("{} is away", self.name(host));
         let control = self.rex(host).with_context(away)?.clone();
 
-        let mut args = json!({"action": name, "origin": ORIGIN});
-        // Without one, it runs on nothing in particular.
-        let focused = self.focused_block().await.ok();
-        let pane = focused.filter(|(s, _)| self.host_of(s) == host);
+        let mut args = json!({"action": name, "args": args, "origin": origin.name()});
+        let pane = pane.filter(|(s, _)| self.host_of(s) == host);
         if let Some((session, block)) = &pane {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);

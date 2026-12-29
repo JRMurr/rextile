@@ -16,7 +16,10 @@ use gpui::{
     prelude::*, px, size,
 };
 use rex_client::apc::{Piece, Splitter};
-use rextile_pane::drag::{Part, Role};
+use rextile_pane::{
+    drag::{Part, Role},
+    leader::Binding,
+};
 use rextile_vt::{
     arrival::Arrival,
     copying::{Copying, Direction},
@@ -44,6 +47,7 @@ use crate::{
     font::Metrics,
     grab::Grab,
     keys::Shortcut,
+    leader::Leader,
     link::{Cells, Ends, Input, Update, Upload},
     picture::Gallery,
     theme::{Bell, Scheme, Source},
@@ -136,6 +140,10 @@ pub struct View {
     scrolling: bool,
     notice: Option<Notice>,
     bar: Option<Bar>,
+    /// Takes the keys before all else.
+    leader: Option<Leader>,
+    /// The key it took last, until released. It may repeat once the leader is gone.
+    led: Option<String>,
     /// Held keys that the program hears nothing of.
     kept: HashSet<String>,
     title: String,
@@ -196,6 +204,8 @@ impl View {
                 view.ask(Input::Claim);
                 view.lit = Instant::now();
                 view.notice_bell(window);
+            } else {
+                view.leader = None;
             }
             view.tell_focus(window);
             cx.notify();
@@ -248,6 +258,8 @@ impl View {
             scrolling: false,
             notice: None,
             bar: None,
+            leader: None,
+            led: None,
             kept: HashSet::new(),
             title: String::new(),
             rang: false,
@@ -317,6 +329,10 @@ impl View {
             Update::Said(what) => self.notice = Some(Notice::Said(what)),
             Update::Failed(why) => self.notice = Some(Notice::Failed(why)),
             Update::Operate(operation) => self.operate(operation, cx),
+            Update::Lead(bindings) => self.lead(bindings, window),
+            Update::Led => {
+                self.leader.take_if(|leader| leader.has_ended());
+            }
             Update::Closed => window.remove_window(),
         }
     }
@@ -418,6 +434,13 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        let led = self.led.as_ref() == Some(&key.key);
+        if led && action == Action::Repeat {
+            return;
+        }
+        if led || action == Action::Press {
+            self.led = None;
+        }
         if action == Action::Press {
             self.dismiss(cx);
             self.notice_bell(window);
@@ -457,6 +480,12 @@ impl View {
 
     /// Whether a key was for the window.
     fn keep(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if let Some(leader) = self.leader.take() {
+            self.leader = leader.press(key);
+            self.led = Some(key.key.clone());
+            cx.notify();
+            return true;
+        }
         if self.copying.is_some() && self.bar.is_none() {
             self.copy_key(key, cx);
             return true;
@@ -500,6 +529,16 @@ impl View {
         }
         cx.notify();
         true
+    }
+
+    /// Take the next keys for Rex's bindings, unless the user went elsewhere.
+    fn lead(&mut self, bindings: Vec<Binding>, window: &Window) {
+        if self.leader.is_some() || !window.is_window_active() {
+            return;
+        }
+        let (leader, chosen) = Leader::new(bindings);
+        self.leader = Some(leader);
+        self.ask(Input::Lead(chosen));
     }
 
     /// Find what the bar has now.
@@ -1017,7 +1056,7 @@ impl View {
         // A search is mostly after what is at the bottom.
         let line = match self.bar {
             Some(Bar::Find(_)) => line.top_0().right_0(),
-            _ if self.copying.is_some() => line.top_0().right_0(),
+            _ if self.copying.is_some() || self.leader.is_some() => line.top_0().right_0(),
             _ => line.bottom_0().left_0(),
         };
         line.px_2()
@@ -1106,8 +1145,9 @@ impl Render for View {
 
         // Not while the window opens.
         let away = !self.live && self.grid.is_some();
-        // A bar waits for keys, so it goes first.
+        // What waits for keys goes first.
         let line = match (&self.bar, &self.notice) {
+            _ if let Some(leader) = &self.leader => Some(self.line().child(leader.label())),
             (Some(bar), _) => Some(self.line().children(self.lines(bar))),
             (None, Some(Notice::Sending)) => Some(self.line().child(SENDING)),
             (None, Some(Notice::Copying(what) | Notice::Said(what))) => {

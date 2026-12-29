@@ -74,6 +74,11 @@ function M.copy_mode()
     return hl.dsp.exec_cmd(M.bin .. " copy-mode")
 end
 
+-- Have the next keys do what Rex's config binds them to, in rextile-term only.
+function M.rex_key()
+    return hl.dsp.exec_cmd(M.bin .. " rex-key")
+end
+
 -- Move the focused pane beside its neighbour in Rex: side is l, r, u or d.
 function M.move(side)
     return hl.dsp.layout("move " .. side)

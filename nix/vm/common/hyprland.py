@@ -53,6 +53,14 @@ def launch(command):
     dispatch(f'hl.dsp.exec_cmd("{command}")')
 
 
+def binds_are_on():
+    return "rex-key" not in machine.succeed("as-user hyprctl submap")
+
+
+def reload():
+    hyprctl("reload")
+
+
 def add_output():
     machine.succeed(f"as-user hyprctl output create headless {SIDE}")
 
