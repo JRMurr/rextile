@@ -127,9 +127,11 @@ impl Daemon {
         self.windows.iter().find(|w| w.class == class)
     }
 
-    /// Float the focused window's block, or tile it if it floats.
-    pub(super) async fn toggle_float(&mut self) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Float a session's block, or tile it if it floats.
+    pub(super) async fn toggle_float(
+        &mut self,
+        (session, block): (String, String),
+    ) -> Result<Value> {
         let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
         if tab.floats.iter().any(|float| float.block == block) {
             let back = self.floated.home(tab, &block)?;

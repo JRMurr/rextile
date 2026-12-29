@@ -141,16 +141,12 @@ impl Daemon {
                 let running = self.running(run).await;
                 let finished = self.finished.clone();
                 tokio::spawn(async move {
-                    let (host, reply) = match async { running?.await }.await {
+                    let ran = match async { running?.await }.await {
                         Ok(ran) => ran,
                         Err(err) => return answer(&mut write, Err(err)).await,
                     };
                     // The daemon performs what it queued, and answers.
-                    let _ = finished.send(Finished {
-                        host,
-                        reply,
-                        client: write,
-                    });
+                    let _ = finished.send(Finished { ran, client: write });
                     Ok(())
                 });
                 return Ok(());
@@ -198,14 +194,14 @@ impl Daemon {
             Request::CloseTab(tab) => self.close_tab(&tab).await,
             Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
-            Request::Split(side) => self.split(side).await,
+            Request::Split(side) => self.split(self.focused_block().await?, side).await,
             Request::Back => self.back().await,
             Request::Native => Ok(json!(self.native().await?)),
             Request::Send(send) => self.send(send).await,
-            Request::Close => self.close().await,
+            Request::Close => self.close(self.focused_block().await?).await,
             Request::UndoClose => self.undo_close().await,
-            Request::Float => self.toggle_float().await,
-            Request::Zoom => self.toggle_zoom().await,
+            Request::Float => self.toggle_float(self.focused_block().await?).await,
+            Request::Zoom => self.toggle_zoom(self.focused_block().await?).await,
             Request::Minimize => self.minimize().await,
             Request::Restore => self.restore().await,
             Request::Resized => {
@@ -442,9 +438,12 @@ impl Daemon {
         self.change(&session, method, args).await
     }
 
-    /// Open a shell beside the focused window's block, on the host it runs on.
-    async fn split(&mut self, side: Side) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Open a shell beside a session's block, on the host it runs on.
+    pub(super) async fn split(
+        &mut self,
+        (session, block): (String, String),
+        side: Side,
+    ) -> Result<Value> {
         let host = self.sessions[&session]
             .relayed
             .get(&block)
@@ -474,9 +473,8 @@ impl Daemon {
         self.apply(home, Visibility::Shown).await
     }
 
-    /// Close the focused window's block. Rex holds it a while, for `undo_close`.
-    async fn close(&mut self) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Close a session's block. Rex holds it a while, for `undo_close`.
+    pub(super) async fn close(&mut self, (session, block): (String, String)) -> Result<Value> {
         let host = self.host_of(&session);
         // Rex holds a closed block only for a client in its session, and until that leaves.
         self.rex(&host)?

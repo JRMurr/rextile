@@ -31,8 +31,10 @@ An action can have rextile do these with `rex.client.queue`, and `session.select
 | --- | --- |
 | `session.select` | Shows a session, or its tab `window_id` |
 | `session.undo_close` | Brings back the pane closed last |
-| `pane.split`, `pane.split.right` and so on | Opens a shell beside the focused pane. There is no `auto` |
-| `pane.close`, `pane.zoom`, `pane.float` | Closes, zooms or floats the focused pane |
+| `pane.split`, `pane.split.right` and so on | Opens a shell beside the action's pane. There is no `auto` |
+| `pane.close`, `pane.zoom`, `pane.float` | Closes, zooms or floats the action's pane |
+
+The action's pane is the one that had the focus when the action started.
 
 rextile doesn't run keys bound with `rex.bind`. Bind `rextile run <action>` in your window manager
 instead.

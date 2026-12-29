@@ -127,10 +127,12 @@ impl Daemon {
         Ok(())
     }
 
-    /// Zoom the focused window's block, or restore it if it is zoomed.
-    pub(super) async fn toggle_zoom(&mut self) -> Result<Value> {
+    /// Zoom a session's block, or restore it if it is zoomed.
+    pub(super) async fn toggle_zoom(
+        &mut self,
+        (session, block): (String, String),
+    ) -> Result<Value> {
         ensure!(self.wm.zooms(), "zoom works on Hyprland only");
-        let (session, block) = self.focused_block().await?;
         let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
         let zoom = match tab.zoomed.as_ref() == Some(&block) {
             true => Zoom::Out,

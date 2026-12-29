@@ -7,7 +7,7 @@ use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
     workspace,
 };
-use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
+use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
@@ -793,6 +793,95 @@ async fn a_queued_action_that_fails_is_told_and_ends_the_queue() {
     let told = run_queueing(queued, None).await.unwrap_err().to_string();
     assert!(told.contains(TAB), "{told}");
     assert_eq!(rig.wm.shown(), None);
+}
+
+const ASIDE: &str = "block:00000000-0000-0000-0000-0000000000f3";
+
+/// What becomes of `BLOCK` while an action runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    Stays,
+    Closes,
+}
+
+/// A daemon that shows a tab of two panes, `BLOCK` and `ASIDE`, and the methods called on Rex
+/// that change it, each with its block. While an action runs, the focus moves to `ASIDE`.
+async fn distracted(name: &str, fate: Fate) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>) {
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let (noted, wm) = (changes.clone(), Arc::new(OnceLock::<FakeWm>::new()));
+    let (seen, ran) = (wm.clone(), AtomicBool::new(false));
+    let rig = Rig::start(name, move |method, payload| {
+        let block = match method {
+            "session.new_split" => &payload["anchor_id"],
+            "block.close" | "session.zoom_block" | "session.float_block" => &payload["block_id"],
+            _ => &Value::Null,
+        };
+        if !block.is_null() {
+            noted.lock().unwrap().push((method.into(), block.clone()));
+        }
+        match method {
+            "client.action" => {
+                // The user goes on to the other pane.
+                seen.get().unwrap().focus(Some(&block_class(ASIDE)));
+                ran.store(true, Ordering::SeqCst);
+                queueing(method, payload)
+            }
+            "session.view" if fate == Fate::Closes && ran.load(Ordering::SeqCst) => {
+                Answer::Ok(view(SESSION, TAB, &[ASIDE]))
+            }
+            "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, ASIDE])),
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    assert!(wm.set(rig.wm.clone()).is_ok());
+
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    let both = || rig.wm.classes(&workspace(SESSION, TAB)).len() == 2;
+    eventually("both panes", both).await;
+    (rig, changes)
+}
+
+#[tokio::test]
+async fn queued_pane_actions_act_on_the_pane_the_action_ran_on() {
+    let (rig, changes) = distracted("queue-pane", Fate::Stays).await;
+    let cases = [
+        ("pane.split.right", "session.new_split"),
+        ("pane.zoom", "session.zoom_block"),
+        ("pane.float", "session.float_block"),
+        ("pane.close", "block.close"),
+    ];
+    for (action, method) in cases {
+        rig.wm.focus(Some(&block_class(BLOCK)));
+        changes.lock().unwrap().clear();
+        let queued = json!([{"action": action}]);
+        run_queueing(queued, None).await.unwrap();
+        let expected = [(method.to_string(), json!(BLOCK))];
+        assert_eq!(*changes.lock().unwrap(), expected, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_queued_pane_action_fails_once_its_pane_is_gone() {
+    let (rig, changes) = distracted("queue-gone", Fate::Closes).await;
+    rig.wm.focus(Some(&block_class(BLOCK)));
+
+    let queued = json!([{"action": "pane.close"}]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains(BLOCK), "{told}");
+    assert_eq!(*changes.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_queued_pane_action_fails_if_the_action_ran_on_no_pane() {
+    let (rig, changes) = distracted("queue-paneless", Fate::Stays).await;
+    rig.wm.focus(None);
+
+    let queued = json!([{"action": "pane.close"}]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains("ran on no pane"), "{told}");
+    assert_eq!(*changes.lock().unwrap(), []);
 }
 
 #[tokio::test]

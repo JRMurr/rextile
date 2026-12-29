@@ -57,6 +57,12 @@ let
       end,
     }
     rex.action {
+      name = "beside", title = "Split after asking",
+      run = function()
+        if rex.ui.input { title = "Go on" } then rex.client.queue("pane.split.right") end
+      end,
+    }
+    rex.action {
       name = "perform", title = "Show at once",
       run = function()
         local made = session("performed")
@@ -227,6 +233,28 @@ pkgs.testers.runNixOSTest {
 
         rextile("run perform")
         wait_for(lambda: on_screen("performed"), "the session performed", 60)
+
+    with subtest("an action that asked splits the pane it ran on"):
+        def tiled():
+            [tab] = listed("performed")["windows"]
+            return [block["block_id"] for block in tab["blocks"]]
+
+        [asker] = tiled()
+        start("beside", "rextile run beside")
+        asked("prompt-beside")
+        machine.send_key("ret")
+        assert ended("beside") == ("0", ""), ended("beside")
+        # The other session's pane is left alone.
+        assert len(listed("picked")["windows"][0]["blocks"]) == 1
+        [new] = [block for block in tiled() if block != asker]
+
+        def left():
+            """Where the windows start, by class."""
+            clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+            return {c["class"]: c["at"][0] for c in clients}
+
+        wait_for(lambda: block_class(new) in left(), "the new pane", 60)
+        wait_for(lambda: left()[block_class(asker)] < left()[block_class(new)], "it on the right")
 
     with subtest("a question asked from a floating pane stays in front of the floating panes"):
         PROMPT = "dev.rextile.prompt"

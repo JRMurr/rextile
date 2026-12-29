@@ -11,12 +11,19 @@ use super::serve::answer;
 use rex_client::control::unless_lost;
 use rextile_pane::ipc::{Request, Side};
 
-/// An action of the configuration file that ran, and who waits for it.
-pub struct Finished {
+/// An action of the configuration file that ran.
+pub struct Ran {
     /// The key of the host it ran on.
     pub host: String,
+    /// The session and block it ran on, if any.
+    pub pane: Option<(String, String)>,
     /// What `client.action` answered.
     pub reply: Value,
+}
+
+/// An action that ran, and who waits for it.
+pub struct Finished {
+    pub ran: Ran,
     pub client: OwnedWriteHalf,
 }
 
@@ -24,8 +31,18 @@ pub struct Finished {
 #[derive(Debug, PartialEq)]
 enum Deed {
     Select(Select),
+    /// Something to the pane that the action ran on.
+    Pane(PaneDeed),
     /// The same as a command of the CLI.
     Command(Request),
+}
+
+#[derive(Debug, PartialEq)]
+enum PaneDeed {
+    Split(Side),
+    Close,
+    Zoom,
+    Float,
 }
 
 /// Show a session's tab: its active one, unless one is named.
@@ -44,20 +61,20 @@ impl Deed {
     /// What the client action `name` does, with its arguments as Rex documents them. `None` if
     /// rextile doesn't have it.
     fn of(name: &str, args: &Value) -> Result<Option<Self>> {
-        let command = match name {
+        let pane = match name {
             "session.select" => return Ok(Some(Self::Select(read(name, args)?))),
-            "session.undo_close" => Request::UndoClose,
-            "pane.split" => Request::Split(side(&read::<Split>(name, args)?.direction)?),
-            "pane.split.left" => Request::Split(Side::Left),
-            "pane.split.right" => Request::Split(Side::Right),
-            "pane.split.up" => Request::Split(Side::Up),
-            "pane.split.down" => Request::Split(Side::Down),
-            "pane.close" => Request::Close,
-            "pane.zoom" => Request::Zoom,
-            "pane.float" => Request::Float,
+            "session.undo_close" => return Ok(Some(Self::Command(Request::UndoClose))),
+            "pane.split" => PaneDeed::Split(side(&read::<Split>(name, args)?.direction)?),
+            "pane.split.left" => PaneDeed::Split(Side::Left),
+            "pane.split.right" => PaneDeed::Split(Side::Right),
+            "pane.split.up" => PaneDeed::Split(Side::Up),
+            "pane.split.down" => PaneDeed::Split(Side::Down),
+            "pane.close" => PaneDeed::Close,
+            "pane.zoom" => PaneDeed::Zoom,
+            "pane.float" => PaneDeed::Float,
             _ => return Ok(None),
         };
-        Ok(Some(Self::Command(command)))
+        Ok(Some(Self::Pane(pane)))
     }
 }
 
@@ -78,19 +95,15 @@ fn side(direction: &str) -> Result<Side> {
 impl Daemon {
     /// Perform what an action queued, then answer who ran it.
     pub(super) async fn finish(&mut self, finished: Finished) {
-        let Finished {
-            host,
-            reply,
-            mut client,
-        } = finished;
-        let done = self.perform_queued(&host, &reply).await;
+        let Finished { ran, mut client } = finished;
+        let done = self.perform_queued(&ran).await;
         // Whoever ran it may be gone.
-        let _ = answer(&mut client, done.map(|()| reply)).await;
+        let _ = answer(&mut client, done.map(|()| ran.reply)).await;
     }
 
-    /// Perform the client actions in a reply, in order, up to one that fails: the next may count
+    /// Perform the client actions in its reply, in order, up to one that fails: the next may count
     /// on it.
-    async fn perform_queued(&mut self, host: &str, reply: &Value) -> Result<()> {
+    async fn perform_queued(&mut self, ran: &Ran) -> Result<()> {
         #[derive(Deserialize)]
         struct Reply {
             client_actions: Option<Vec<Queued>>,
@@ -102,10 +115,15 @@ impl Daemon {
             args: Value,
         }
 
-        let queued = Reply::deserialize(reply)?.client_actions;
+        let queued = Reply::deserialize(&ran.reply)?.client_actions;
         for Queued { action, args } in queued.unwrap_or_default() {
             match Deed::of(&action, &args)? {
-                Some(Deed::Select(select)) => self.select(host, select).await?,
+                Some(Deed::Select(select)) => self.select(&ran.host, select).await?,
+                Some(Deed::Pane(deed)) => {
+                    let pane = ran.pane.as_ref();
+                    let pane = pane.with_context(|| format!("{action}: it ran on no pane"))?;
+                    self.act_on(pane, deed).await?;
+                }
                 Some(Deed::Command(request)) => drop(self.handle(request).await?),
                 None => eprintln!("rextile: an action queued {action}, which rextile doesn't have"),
             }
@@ -120,9 +138,31 @@ impl Daemon {
     pub(super) async fn perform(&mut self, host: &str, name: &str, args: &Value) -> Result<()> {
         match Deed::of(name, args)? {
             Some(Deed::Select(select)) => self.select(host, select).await,
-            Some(Deed::Command(_)) => bail!("rextile does {name} only for rex.client.queue"),
+            Some(Deed::Pane(_) | Deed::Command(_)) => {
+                bail!("rextile does {name} only for rex.client.queue")
+            }
             None => bail!("rextile has no {name}"),
         }
+    }
+
+    /// Do something to the pane an action ran on, wherever the focus is by now.
+    async fn act_on(&mut self, (session, block): &(String, String), deed: PaneDeed) -> Result<()> {
+        // The action may have changed or closed it.
+        let host = self.host_of(session);
+        unless_lost(self.refresh(&host, session).await)?;
+        let (session, _) = self
+            .sessions
+            .holding(block)
+            .with_context(|| format!("the pane the action ran on is gone: {block}"))?;
+
+        let pane = (session.id.clone(), block.clone());
+        let done = match deed {
+            PaneDeed::Split(side) => self.split(pane, side).await,
+            PaneDeed::Close => self.close(pane).await,
+            PaneDeed::Zoom => self.toggle_zoom(pane).await,
+            PaneDeed::Float => self.toggle_float(pane).await,
+        };
+        done.map(drop)
     }
 
     /// Show a session's tab. One not known yet is on `host`.
@@ -159,16 +199,19 @@ mod tests {
 
     #[test]
     fn names_what_rextile_does_already() {
-        let command = |request| Some(Deed::Command(request));
+        let pane = |deed| Some(Deed::Pane(deed));
         let cases = [
-            ("pane.split.left", command(Request::Split(Side::Left))),
-            ("pane.split.right", command(Request::Split(Side::Right))),
-            ("pane.split.up", command(Request::Split(Side::Up))),
-            ("pane.split.down", command(Request::Split(Side::Down))),
-            ("pane.close", command(Request::Close)),
-            ("pane.zoom", command(Request::Zoom)),
-            ("pane.float", command(Request::Float)),
-            ("session.undo_close", command(Request::UndoClose)),
+            ("pane.split.left", pane(PaneDeed::Split(Side::Left))),
+            ("pane.split.right", pane(PaneDeed::Split(Side::Right))),
+            ("pane.split.up", pane(PaneDeed::Split(Side::Up))),
+            ("pane.split.down", pane(PaneDeed::Split(Side::Down))),
+            ("pane.close", pane(PaneDeed::Close)),
+            ("pane.zoom", pane(PaneDeed::Zoom)),
+            ("pane.float", pane(PaneDeed::Float)),
+            (
+                "session.undo_close",
+                Some(Deed::Command(Request::UndoClose)),
+            ),
             ("client.sidebar.toggle", None),
         ];
         for (name, deed) in cases {
@@ -179,7 +222,7 @@ mod tests {
     #[test]
     fn a_split_goes_where_its_argument_says() {
         let split = |args| Deed::of("pane.split", &args);
-        let down = Deed::Command(Request::Split(Side::Down));
+        let down = Deed::Pane(PaneDeed::Split(Side::Down));
         assert_eq!(split(json!({"direction": "down"})).unwrap(), Some(down));
         assert!(split(json!({"direction": "auto"})).is_err());
         assert!(split(Value::Null).is_err());

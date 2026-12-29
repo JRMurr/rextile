@@ -5,10 +5,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::timeout;
 
 use super::Daemon;
+use super::client_actions::Ran;
 use crate::actions::CustomAction;
 use crate::model::LOCAL;
 use rex_client::control::Control;
@@ -42,11 +43,10 @@ impl Daemon {
     }
 
     /// Runs an action on the focused pane, if its server has that, apart from the daemon.
-    /// Gives the host's key and its answer.
     pub(super) async fn running(
         &self,
         RunAction { name, host }: RunAction,
-    ) -> Result<impl Future<Output = Result<(String, Value)>> + 'static> {
+    ) -> Result<impl Future<Output = Result<Ran>> + 'static> {
         let host = match &host {
             None => LOCAL,
             Some(label) => {
@@ -60,12 +60,16 @@ impl Daemon {
         let mut args = json!({"action": name, "origin": ORIGIN});
         // Without one, it runs on nothing in particular.
         let focused = self.focused_block().await.ok();
-        if let Some((session, block)) = focused.filter(|(s, _)| self.host_of(s) == host) {
+        let pane = focused.filter(|(s, _)| self.host_of(s) == host);
+        if let Some((session, block)) = &pane {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);
         }
         let host = host.to_string();
-        Ok(async move { Ok((host, control.call("client.action", args).await?)) })
+        Ok(async move {
+            let reply = control.call("client.action", args).await?;
+            Ok(Ran { host, pane, reply })
+        })
     }
 }
 
