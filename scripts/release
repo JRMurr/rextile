@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Commits a new version: release VERSION. Doesn't tag or push, which is what publishes it.
+set -euo pipefail
+
+version=${1:?usage: dev release VERSION, such as 0.2.0}
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "not a version: $version" >&2
+    exit 2
+fi
+if [[ -n $(jj diff --summary) ]]; then
+    echo "commit your changes first" >&2
+    exit 1
+fi
+
+sed -i "s/^version = \".*\"/version = \"$version\"/" Cargo.toml packaging/dist.toml
+sed -i "s/^\( *\"version\": \)\".*\"/\1\"$version\"/" share/dms/plugin.json
+# Cargo.lock's, of our own crates only.
+cargo update --workspace
+dev crates
+
+dev lint
+cargo nextest run
+dev dist plan --tag="v$version"
+
+jj commit -m "Release $version"
+cat <<END
+
+Committed. To publish it, once it is on main and its checks pass:
+  git tag v$version main && git push origin v$version
+END

@@ -150,6 +150,10 @@ in
     description = "cargo-dist, which packs releases: dev dist generate, dev dist plan";
   } ''${pkgs.cargo-dist}/bin/dist "$@"'';
 
+  release = command "release" {
+    description = "commit a new version, not tagged or pushed: dev release 0.2.0";
+  } ''exec scripts/release "$@"'';
+
   crates = command "crates" {
     description = "write Cargo.nix again, after Cargo.lock changed";
   } "nix run .#crate2nix -- generate --no-embed-lib";
