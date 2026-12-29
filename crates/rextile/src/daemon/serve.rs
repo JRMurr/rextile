@@ -268,7 +268,7 @@ impl Daemon {
     pub(super) async fn show(&mut self, target: String) -> Result<Value> {
         // Before its windows open: Hyprland gives the focus back to the tab on screen when they
         // were started, which would show that one again.
-        self.wm.show(&target).await?;
+        self.show_landing(&target).await?;
         self.last.set(&target);
         self.opened.insert(target.clone());
         self.sync().await?;
@@ -420,7 +420,8 @@ impl Daemon {
             return Ok(());
         };
         let focused = focused.filter(|block| window.drawn().any(|b| b == block));
-        let block = focused.as_ref().or_else(|| window.drawn().next());
+        let rexs = window.focused.as_ref();
+        let block = focused.as_ref().or(rexs).or_else(|| window.drawn().next());
         // One that is yet to open takes it by itself.
         match block.and_then(|block| self.window_of(block)) {
             Some(window) => self.wm.give_focus(&window.address).await,

@@ -130,6 +130,21 @@ impl State {
         }
     }
 
+    /// Tell of the focus passing over the other windows of a tab and back, as sway does when it
+    /// nests them anew.
+    fn pass_over(&mut self, tab: &str) {
+        let there = |w: &&Placed| w.hidden.as_deref() == Some(tab);
+        let classes = self.windows.iter().filter(there).map(|w| w.class.clone());
+        let (on, others): (Vec<_>, Vec<_>) =
+            classes.partition(|class| Some(class) == self.focused.as_ref());
+        if on.is_empty() {
+            return;
+        }
+        for class in others.into_iter().chain(on) {
+            self.tell(Event::WindowFocused { class });
+        }
+    }
+
     fn open(&mut self, Coming { class, tab }: Coming) {
         self.opened += 1;
         let address = self.opened.to_string();
@@ -514,7 +529,9 @@ impl FakeWm {
 #[async_trait]
 impl Wm for FakeWm {
     async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
-        self.state().arranged.push((tab.into(), tree.clone()));
+        let mut state = self.state();
+        state.arranged.push((tab.into(), tree.clone()));
+        state.pass_over(tab);
         Ok(())
     }
 

@@ -205,38 +205,65 @@ with subtest("back returns a pane moved to another workspace to its tab, shown")
     rextile("kill mirrored")
     wait_panes(2)
 
+
+def agree(session, block, what):
+    """Until the block has the focus here and in Rex, for good."""
+
+    def same():
+        in_rex = rex_call("session.view", session)["windows"][0].get("focused_block_id")
+        return (at := pane(block)) and at.focused and in_rex == block
+
+    wait_for(same, what, 30)
+    # What follows changes nothing.
+    time.sleep(1 * SLOW)
+    assert same(), (what, panes())
+
+
+with subtest("a tab opens, and comes back, on the pane Rex has focused"):
+    lands = new("lands", split("horizontal", SHELL, split("vertical", SHELL, SHELL)))
+    side, middle, last = blocks("lands")
+    rex_call("session.focus_block", lands | {"block_id": middle})
+    rextile("show lands")
+    wait_panes(5)
+    agree(lands, middle, "the tab to open on Rex's pane")
+
+    rextile("hide lands")
+    rex_call("session.focus_block", lands | {"block_id": side})
+    rextile("toggle lands")
+    agree(lands, side, "the tab to come back on Rex's pane")
+
+    split_last = lands | {"anchor_id": last, "direction": "horizontal", "side": "after", "layout": SHELL}
+    rex_call("session.new_split", split_last)
+    wait_panes(6)
+    agree(lands, side, "a split without the focus to leave it")
+    [made] = rex_call("session.new_split", split_last | {"focus": True})["block_ids"]
+    wait_panes(7)
+    agree(lands, made, "a split with the focus to take it")
+    rextile("kill lands")
+    wait_panes(2)
+
 with subtest("the focused window and Rex's focused block follow each other"):
     aims = new("aims", split("horizontal", SHELL, SHELL))
     left, right = blocks("aims")
     rextile("show aims")
     wait_panes(4)
 
-    def agree(block, what):
-        def same():
-            in_rex = rex_call("session.view", aims)["windows"][0].get("focused_block_id")
-            return pane(block).focused and in_rex == block
-
-        wait_for(same, what, 30)
-        # What follows changes nothing.
-        time.sleep(1 * SLOW)
-        assert same(), (what, panes())
-
     for block in (left, right, left):
         focus(block_class(block))
-        agree(block, "Rex to follow the window")
+        agree(aims, block, "Rex to follow the window")
     rex_call("session.focus_direction", aims | {"direction": "right"})
-    agree(right, "the window to follow Rex")
+    agree(aims, right, "the window to follow Rex")
     for block in [left, right] * 5 + [left]:
         focus(block_class(block))
-    agree(left, "quick changes to settle")
+    agree(aims, left, "quick changes to settle")
 
     rex_call("session.float_block", aims | {"block_id": right, "bounds": [0.5, 0.2, 0.4, 0.4]})
     wait_float(right, [0.5, 0.2, 0.4, 0.4], "the block to float")
     # In front of the other, it is on no side of it.
     rex_call("session.focus_next_pane", aims)
-    agree(right, "a floating window to follow Rex")
+    agree(aims, right, "a floating window to follow Rex")
     focus(block_class(left))
-    agree(left, "Rex to leave a floating pane")
+    agree(aims, left, "Rex to leave a floating pane")
 
     # Another client's doing, maybe.
     rextile("show work")

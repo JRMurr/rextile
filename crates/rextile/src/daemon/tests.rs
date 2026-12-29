@@ -7,7 +7,7 @@ use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
     workspace,
 };
-use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, scratch, view};
+use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, moment, scratch, view};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
@@ -1601,6 +1601,29 @@ async fn zoom_zooms_the_focused_pane_and_restores_it() {
     fills(&rig, &rexs, Some(FLOATED)).await;
     send(&Request::Zoom).await.unwrap();
     fills(&rig, &rexs, None).await;
+}
+
+/// Rex heard of the user's focus before another client zoomed: it isn't told again.
+#[tokio::test]
+async fn a_zoom_made_elsewhere_outlasts_the_focus_before_it() {
+    // Whether the daemon hears of the focus twice is up to chance.
+    for _ in 0..10 {
+        let (rig, rexs) = zooming("zoom-late", None).await;
+        send(&Request::Show(TAB.into())).await.unwrap();
+        fills(&rig, &rexs, None).await;
+        rig.wm.focus(Some(&block_class(FLOATED)));
+        rig.wm.focus(Some(&block_class(OVER)));
+        zoom_elsewhere(Some(BLOCK)).await;
+        fills(&rig, &rexs, Some(BLOCK)).await;
+
+        send(&Request::Hide(TAB.into())).await.unwrap();
+        send(&Request::Show(TAB.into())).await.unwrap();
+        for _ in 0..10 {
+            moment().await;
+        }
+        fills(&rig, &rexs, Some(BLOCK)).await;
+        rig.daemon.abort();
+    }
 }
 
 /// Windows that open beside a zoomed one take the focus, and with it the zoom: that is no wish of

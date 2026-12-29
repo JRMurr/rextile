@@ -68,6 +68,8 @@ struct Held {
     model: Model,
     /// How many changes were asked for, taken or not. The focus is none.
     asked: usize,
+    /// The blocks Rex was asked to focus.
+    focused: Vec<String>,
     line: Line,
 }
 
@@ -86,6 +88,11 @@ impl Rex {
         self.0.lock().unwrap().model.clone()
     }
 
+    /// The blocks Rex was asked to focus since the last look.
+    fn told(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().focused)
+    }
+
     fn asked(&self) -> usize {
         self.0.lock().unwrap().asked
     }
@@ -100,7 +107,12 @@ impl Rex {
     }
 
     fn answer(&self, method: &str, payload: &Value) -> Answer {
-        let Held { model, asked, line } = &mut *self.0.lock().unwrap();
+        let held = &mut *self.0.lock().unwrap();
+        let (model, asked, line) = (&mut held.model, &mut held.asked, &mut held.line);
+        if method == FOCUS {
+            let block = payload["block_id"].as_str().unwrap();
+            held.focused.push(block.into());
+        }
         if *line == Line::Dropping {
             *line = Line::Up;
             return Answer::HangUp;
@@ -151,6 +163,7 @@ async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
     let rex = Rex(Arc::new(Mutex::new(Held {
         model,
         asked: 0,
+        focused: Vec::new(),
         line: Line::Up,
     })));
     let asked = rex.clone();
@@ -612,6 +625,188 @@ async fn a_focus_moved_while_rex_is_away_is_told_once_it_is_back() {
     assert_eq!(rex.model().active(), Some(LEFT));
 }
 
+/// A tab that never was on screen, with three panes, of which Rex has the second focused.
+async fn unopened(rig: &Rig, rex: &Rex) -> (String, Vec<String>) {
+    elsewhere("session.new_window", json!({"layout": shell()})).await;
+    let tab = rex.model().windows[2].id.clone();
+    let blocks = || -> Vec<String> {
+        let model = rex.model();
+        let blocks = model.windows[2].blocks().into_iter();
+        blocks.map(str::to_string).collect()
+    };
+    for _ in 0..2 {
+        let args = json!({"anchor_id": blocks().last(), "layout": shell()});
+        elsewhere("session.new_split", args).await;
+    }
+    elsewhere(FOCUS, json!({"block_id": blocks()[1]})).await;
+    settled(rig, rex).await;
+    rex.told();
+    (tab, blocks())
+}
+
+/// Each window that opens takes the focus.
+#[tokio::test]
+async fn a_tab_opens_on_the_pane_rex_has_focused() {
+    let (rig, rex) = start("open-focus").await;
+    let (tab, blocks) = unopened(&rig, &rex).await;
+
+    send(&Request::Show(tab)).await.unwrap();
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&blocks[1])));
+    let told = rex.told();
+    assert!(told.iter().all(|block| *block == blocks[1]), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_tab_first_shown_by_hand_opens_on_the_pane_rex_has_focused() {
+    let (rig, rex) = start("open-by-hand").await;
+    let (tab, blocks) = unopened(&rig, &rex).await;
+
+    rig.wm.show(&workspace(SESSION, &tab)).await.unwrap();
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&blocks[1])));
+}
+
+#[tokio::test]
+async fn a_pane_focused_while_others_open_keeps_the_focus() {
+    let (rig, rex) = start("open-pick").await;
+    let (tab, blocks) = unopened(&rig, &rex).await;
+    rig.wm.set_speed(Speed::Held);
+    send(&Request::Show(tab.clone())).await.unwrap();
+    rig.wm.arrive(0);
+    rig.wm.arrive(0);
+    send(&Request::Ls).await.unwrap();
+    let open = rig.wm.classes(&workspace(SESSION, &tab));
+    let first = blocks.iter().find(|b| {
+        let class = block_class(b);
+        open.contains(&class) && rig.wm.focused_class() != Some(class)
+    });
+    let first = first.unwrap();
+    // Until the daemon has heard which windows took the focus as they opened.
+    for _ in 0..5 {
+        send(&Request::Ls).await.unwrap();
+        moment().await;
+    }
+
+    rig.wm.focus(Some(&block_class(first)));
+    eventually("Rex to hear of it", || {
+        rex.model().focused(&tab) == Some(first)
+    })
+    .await;
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(first)));
+}
+
+/// Shown by the daemon, a tab has the focus where Rex has it; by hand, where it was last here.
+#[tokio::test]
+async fn a_hidden_tab_comes_back_on_the_pane_rex_has_focused() {
+    let (rig, rex) = start("show-focus").await;
+    let left = workspace(SESSION, LEFT);
+    rig.wm.show(&left).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    for (request, n) in [
+        (Request::Show(LEFT.into()), 2),
+        (Request::Toggle(Some(LEFT.into())), 1),
+    ] {
+        rig.wm.hide(&left).await.unwrap();
+        focus_elsewhere(&rig, &rex, n).await;
+        rex.told();
+        send(&request).await.unwrap();
+        settled(&rig, &rex).await;
+        assert_eq!(rig.wm.focused_class(), Some(block_class(&block(n))));
+        assert_eq!(rex.told(), [""; 0], "Rex had it so");
+    }
+
+    rig.wm.hide(&left).await.unwrap();
+    focus_elsewhere(&rig, &rex, 2).await;
+    rig.wm.show(&left).await.unwrap();
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+    assert_eq!(rex.model().focused(LEFT), Some(block(1).as_str()));
+}
+
+/// The user took its window out of the tab.
+#[tokio::test]
+async fn a_tab_without_the_window_of_rexs_pane_keeps_the_window_managers_choice() {
+    let (rig, rex) = start("show-stray").await;
+    let left = workspace(SESSION, LEFT);
+    rig.wm.show(&left).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+    rig.wm.hide(&left).await.unwrap();
+    rig.wm.take_out(&block(1));
+    settled_focus(&rex, 1).await;
+
+    send(&Request::Show(LEFT.into())).await.unwrap();
+    settled_focus(&rex, 2).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(2))));
+}
+
+async fn settled_focus(rex: &Rex, n: usize) {
+    let is = || rex.model().focused(LEFT) == Some(&block(n));
+    eventually("Rex's focus", is).await;
+}
+
+#[tokio::test]
+async fn a_split_made_elsewhere_takes_the_focus_only_if_rex_gives_it() {
+    let (rig, rex) = start("split-focus").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+    rex.told();
+
+    let split = |focus: bool| json!({"anchor_id": block(2), "layout": shell(), "focus": focus});
+    elsewhere("session.new_split", split(false)).await;
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+    assert_eq!(rex.told(), [""; 0]);
+
+    elsewhere("session.new_split", split(true)).await;
+    settled(&rig, &rex).await;
+    let model = rex.model();
+    let new = model.focused(LEFT).unwrap();
+    assert_ne!(new, block(1));
+    assert_eq!(rig.wm.focused_class(), Some(block_class(new)));
+}
+
+/// The last word before the tab was hidden waits for an answer still.
+#[tokio::test]
+async fn a_tab_hidden_before_rex_heard_of_the_focus_comes_back_on_it() {
+    let (rig, rex) = start("hide-untold").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    rex.0.lock().unwrap().line = Line::Busy(Vec::new());
+    rex.told();
+    rig.wm.focus(Some(&block_class(&block(2))));
+    let mut told = Vec::new();
+    eventually("a focus call", || {
+        told.extend(rex.told());
+        !told.is_empty()
+    })
+    .await;
+    rig.wm.focus(Some(&block_class(&block(1))));
+    for _ in 0..5 {
+        send(&Request::Ls).await.unwrap();
+        moment().await;
+    }
+    send(&Request::Hide(LEFT.into())).await.unwrap();
+    send(&Request::Show(LEFT.into())).await.unwrap();
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+
+    send(&Request::Hide(LEFT.into())).await.unwrap();
+    send(&Request::Rename(Rename {
+        target: SESSION.into(),
+        label: IDLE.into(),
+    }))
+    .await
+    .unwrap();
+    settled_focus(&rex, 1).await;
+}
+
 /// The one that had the focus leaves before the other is there.
 #[tokio::test]
 async fn a_pane_swapped_into_the_tab_on_screen_gets_the_focus() {
@@ -998,7 +1193,13 @@ async fn command(tc: &hegel::TestCase, rig: &Rig, rex: &Rex, pace: Pace) {
     let place = workspace(SESSION, &tab);
     let on_screen = rig.wm.shown();
     match what {
-        "show" => assert_eq!(on_screen, Some(place)),
+        "show" => {
+            assert_eq!(on_screen, Some(place.clone()));
+            let rexs = model.focused(&tab).map(block_class);
+            if was != Some(place) {
+                assert_eq!(rig.wm.focused_class(), rexs);
+            }
+        }
         "hide" => assert_ne!(on_screen, Some(place)),
         "toggle" => {
             send(&request).await.unwrap();

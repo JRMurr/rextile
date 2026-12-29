@@ -11,6 +11,7 @@ mod focus;
 mod forwards;
 mod hosts;
 mod kind;
+mod landing;
 mod last;
 mod launch;
 mod leader;
@@ -566,10 +567,7 @@ impl Daemon {
             }
             // One that is dragged keeps the focus.
             Event::WindowFocused { class } => {
-                if let Some(block) = class_block(&class) {
-                    self.notifier.clear(block);
-                }
-                self.tell_focus().await?;
+                self.focused(&class).await?;
                 let held = self.held.take_if(|held| block_class(held) != class);
                 if held.is_none() {
                     return Ok(());
@@ -579,6 +577,10 @@ impl Daemon {
             Event::ConfigReloaded => self.install().await?,
             Event::TabShown(name) => {
                 self.look().await?;
+                // On an empty workspace, no window is told to have the focus.
+                if self.wm.focused().await?.is_none() {
+                    self.focus.seen = None;
+                }
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.sessions.at(n).is_some()) {
                     self.last.set(&name);
@@ -658,6 +660,7 @@ impl Daemon {
         {
             eprintln!("rextile: {err:#}");
         }
+        logged(self.land().await);
         // Last, so that it knows which windows are yet to open.
         self.zoom().await;
         self.tell_owed().await
@@ -832,6 +835,7 @@ impl Daemon {
             at: Instant::now(),
             command,
         };
+        self.land_new(&pane.workspace, &pane.block);
         self.spawning.insert(pane.block, spawn);
         Ok(())
     }
