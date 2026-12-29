@@ -282,13 +282,13 @@ impl Copying {
         let Some(at) = pin.point(PointSpace::Screen)?.map(At::from) else {
             return Ok(None);
         };
-        // A resize that wraps a wide character leaves the pin where it had no room.
         let cell = self.grid.terminal().grid_ref(at.into())?.cell()?;
-        let wrapped = cell.wide()? == CellWide::SpacerHead;
-        Ok(Some(if wrapped {
-            At { y: at.y + 1, x: 0 }
-        } else {
-            at
+        Ok(Some(match cell.wide()? {
+            // A resize that wraps a wide character leaves the pin where it had no room.
+            CellWide::SpacerHead => At { y: at.y + 1, x: 0 },
+            // One that cuts text off can leave it on a wide character's second half.
+            CellWide::SpacerTail => At { x: at.x - 1, ..at },
+            _ => at,
         }))
     }
 

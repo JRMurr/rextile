@@ -432,6 +432,26 @@ fn motions_go_over_text_however_it_wraps(tc: hegel::TestCase) {
     }
 }
 
+/// The alternate screen is cut off, not wrapped.
+#[test]
+fn a_resize_that_cuts_into_a_wide_character_leaves_the_cursor_on_it() {
+    let mut copying = copying(12, 1, "\x1b[?1049h\x1b[H好的 wide 字");
+    copying.resize(size(2, 1)).unwrap();
+    assert_eq!(copying.place(), (0, 0));
+}
+
+#[test]
+fn a_resize_leaves_the_other_end_on_a_whole_character() {
+    let mut copying = copying(3, 1, "好的 wide 字");
+    copying.selecting(Kind::Block);
+    copying.done(Operation::SwapEnds);
+    copying.resize(size(2, 1)).unwrap();
+    copying.done(Operation::SwapEnds);
+    let at = copying.at().unwrap();
+    let row = copying.text().unwrap().row(at.y).unwrap();
+    assert_eq!(row.character(at.x).start, at.x);
+}
+
 #[hegel::test]
 fn the_cursor_stays_on_a_character_in_view(tc: hegel::TestCase) {
     let screen = tc.draw(sampled_from(vec!["", "\x1b[?1049h\x1b[H"]));
