@@ -30,6 +30,7 @@ dev dist plan --tag="v$version"
 jj commit -m "Release $version"
 cat <<END
 
-Committed. To publish it, once it is on main and its checks pass:
+Committed. To publish it, once its pull request is merged and main's checks pass:
+  jj git fetch
   git tag v$version main && git push origin v$version
 END

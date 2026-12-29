@@ -1,17 +1,16 @@
-# Checks the docs, and publishes those of main to GitHub Pages.
+# Publishes main's docs to GitHub Pages. check.yml checks those of pull requests.
 name: pages
 
 on:
   push:
-    paths: &docs
+    branches: [main]
+    paths:
       - "**.md"
       - .github/workflows/pages.yml
       - book.toml
       - docs/**
       - nix/docs.nix
       - flake.lock
-  pull_request:
-    paths: *docs
   workflow_dispatch:
 
 permissions:
