@@ -74,6 +74,8 @@ For a key that works without a leader, bind `rextile run <action>` in your windo
 hl.bind("SUPER + G", hl.dsp.exec_cmd("rextile run checkout"))
 ```
 
+Physical keys, such as `cmd+[KeyD]`, are taken as on a US layout.
+
 Not supported: `rex.mode` binds, Escape in a binding, client actions other than
 [these](usage.md#custom-actions), and in panes of [other hosts](hosts.md), keys bound to a Lua
 function.
