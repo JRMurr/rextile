@@ -10,6 +10,19 @@ let
     inherit pkgs rex module;
     terminal = "rextile-term";
   };
+
+  actions = pkgs.writeText "init.lua" ''
+    rex.action {
+      name = "copy_line", title = "Copy a line",
+      run = function()
+        rex.client.queue("pane.copy_mode.enter")
+        rex.client.queue("pane.copy_mode.move", { to = "history_bottom" })
+        rex.client.queue("pane.copy_mode.move", { to = "up", count = 5 })
+        rex.client.queue("pane.copy_mode.select", { mode = "line" })
+        rex.client.queue("pane.copy_mode.yank")
+      end,
+    }
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-term";
@@ -338,6 +351,14 @@ pkgs.testers.runNixOSTest {
         press("-k Escape")
         wait_for(lambda: CURRENT not in colors(), "copy mode to end")
         assert machine.execute("as-user rextile copy-mode move")[0] != 0, "a move to nowhere"
+
+    with subtest("a Rex action copies by copy mode's steps"):
+        machine.succeed("cp ${actions} /tmp/rex/init.lua")
+        rex("api call server.config_reload '{}'")
+        machine.succeed("as-user wl-copy nothing")
+        rextile("run copy_line")
+        wait_for(lambda: clipboard() in map(str, range(390, 401)), f"a number, not {clipboard()}")
+        wait_for(lambda: CURRENT not in colors(), "copy mode to end")
 
     with subtest("a link opens with Ctrl and a click"):
         LINK = "https://rex.example/docs"
