@@ -3,23 +3,33 @@
 `~/.config/rextile/config.toml`. Only `server` is required, and `--server` or `REX_SERVER` can set
 it instead. The Nix modules write this file from `settings`, `terminal` and `term`.
 
-```toml
-server = "unix:///run/user/<user id>/rex/server.sock"
-term = "rextile-term"  # the command that opens panes, options and all; without it, `terminal` does
-terminal = "ghostty"  # or a path to it; other terminals don't work
-# dmenu-style picker run through sh -c; the prompt is in $REXTILE_PROMPT.
-menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
-rex = "rex"  # forwards ports and copies files for `rex open`
-# Run through sh -c at each event: its JSON on stdin, its name in $REXTILE_EVENT.
-hook = '~/.local/bin/rextile-hook'
-spawn_timeout_secs = 10  # how long a window may take to open before it is tried again
+| Setting | Type | Default | What it is |
+| --- | --- | --- | --- |
+| `server` | string | none | Your Rex server's [address](install.md) |
+| `term` | string | none | The `rextile-term` command that opens panes, options and all; without it, `terminal` does |
+| `terminal` | string | `ghostty` | Ghostty's command, or a path to it; other terminals don't work |
+| `menu` | string | `rofi -dmenu -i -p "$REXTILE_PROMPT"` | A dmenu-style picker, run through `sh -c`; its prompt is in `$REXTILE_PROMPT` |
+| `rex` | string | `rex` | The `rex` command, which forwards ports and copies files for `rex open` |
+| `hook` | string | none | Run through `sh -c` at each [event](ipc.md#events): its JSON on stdin, its name in `$REXTILE_EVENT` |
+| `spawn_timeout_secs` | whole number | `10` | How many seconds a window may take to open before it is tried again |
+| `programs` | table of strings | none | [Your own program](#programs-for-a-type-of-pane) for a type of pane, run through `sh -c` |
 
-# Your own program for a type of pane, by the flavor `rex block types` lists. Run through sh -c.
+For example:
+
+```toml
+#:schema https://jrmurr.github.io/rextile/config.schema.json
+server = "unix:///run/user/<user id>/rex/server.sock"
+term = "rextile-term"
+hook = '~/.local/bin/rextile-hook'
+
+# By the flavor `rex block types` lists.
 [programs]
 "com.superlogical.fs.browser" = 'foot --app-id "$REXTILE_CLASS" my-file-browser'
 ```
 
-The values above are the defaults, except `server`, `term`, `hook` and `programs`, which have none.
+The `#:schema` line is optional. Editors that use [Taplo](https://taplo.tamasfe.dev/) complete and
+check the settings with it.
+
 The daemon reads this file when it starts, and `rextile menu` uses the running daemon's `menu`.
 
 ## Programs for a type of pane

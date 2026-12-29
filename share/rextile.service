@@ -1,0 +1,14 @@
+# The daemon as a systemd user service, for installs without Nix. `rextile`, `rex` and your
+# terminal must be on the PATH of the systemd user manager: `systemctl --user show-environment`.
+[Unit]
+Description=Rex blocks as Hyprland or sway windows
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/env rextile daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

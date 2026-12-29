@@ -1,16 +1,11 @@
-# Runs every flake check: the slow ones in a job each, the rest in one. Changes to the docs alone are
-# checked by pages.yml.
+# Runs every flake check: the slow ones in a job each, the rest in one. No paths are left out: `all`
+# must report on every pull request, and what didn't change comes from the cache.
 name: check
 
 on:
   push:
-    paths-ignore: &docs
-      - "**.md"
-      - .github/workflows/pages.yml
-      - book.toml
-      - docs/**
+    branches: [main]
   pull_request:
-    paths-ignore: *docs
 
 permissions:
   contents: read
@@ -93,3 +88,14 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  # The one check that main requires: the others' names change with the flake's checks.
+  all:
+    needs: [list, rest, slow]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: '[[ $RESULTS == "success success success" ]]'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

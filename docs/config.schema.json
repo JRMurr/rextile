@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "hook": {
+      "default": null,
+      "description": "Run through `sh -c` at each event, given it as JSON on stdin and its name in\n`$REXTILE_EVENT`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "menu": {
+      "default": "rofi -dmenu -i -p \"$REXTILE_PROMPT\"",
+      "description": "The picker `rextile menu` runs through `sh -c`.",
+      "type": "string"
+    },
+    "programs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "description": "Run through `sh -c` in place of the terminal, for these types of pane.",
+      "type": "object"
+    },
+    "rex": {
+      "default": "rex",
+      "description": "The `rex` command, which forwards ports and copies files from other machines.",
+      "type": "string"
+    },
+    "server": {
+      "default": null,
+      "description": "The Rex server's endpoint; `--server` and `REX_SERVER` override it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "spawn_timeout_secs": {
+      "default": 10,
+      "description": "Seconds a pane window may take to open before the daemon spawns it again.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "term": {
+      "default": null,
+      "description": "The `rextile-term` command, which opens panes and questions in place of `terminal`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "terminal": {
+      "default": "ghostty",
+      "description": "The Ghostty command: panes open with options only Ghostty takes.",
+      "type": "string"
+    }
+  },
+  "title": "rextile's config.toml",
+  "type": "object"
+}

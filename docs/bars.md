@@ -1,15 +1,26 @@
 # Bars and launchers
 
-## DankMaterialShell
+## DUX shell
 
-`share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
-(2.1) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
-working (`●`) or finished unseen (`✓`), and of minimized panes (`▁`). Its popout lists every session,
-those that need you first; click a row to show it, right-click to rename or close it, open a tab, or
-open a port its programs listen on here (forwarded first from another host). Minimized panes are
-listed under their tab; click one to bring it back. Right-click a server's name to make a session on
-it. Below the sessions it lists the daemon's forwards, to open or stop, and the hosts, to add or
-remove. With its home-manager module:
+`share/rextile/dms` in the package is a [DUX shell](https://github.com/duxlabs-dev/dux-shell)
+(2.1, formerly DankMaterialShell) bar widget. It shows the current tab, and these icons with
+a count, each hidden while its count is zero:
+
+| Icon | Counts |
+| --- | --- |
+| `!` | Tabs that need you |
+| `×` | Tabs that failed |
+| `●` | Tabs that are working |
+| `✓` | Tabs that finished, but you haven't looked at yet |
+| `▁` | Minimized panes |
+
+Its popout lists every session, those that need you first; click a row to show it, right-click to
+rename or close it, open a tab, or open a port its programs listen on here (forwarded first from
+another host). Minimized panes are listed under their tab; click one to bring it back. Right-click a
+server's name to make a session on it. Below the sessions it lists the daemon's forwards, to open or
+stop, and the hosts, to add or remove.
+
+With its home-manager module:
 
 ```nix
 programs.dank-material-shell = {
@@ -26,7 +37,7 @@ programs.dank-material-shell = {
 `dms ipc call widget toggle rextile` opens or closes the popout, to bind to a key. To pick a tab
 when the last one is gone, bind `rextile toggle || dms ipc call widget toggle rextile`.
 
-It also adds a launcher mode: type `rx` in DMS's launcher, or bind
+It also adds a launcher mode: type `rx` in DUX shell's launcher, or bind
 `dms ipc call spotlight openQuery "rx "`. It lists `rextile actions`, tabs to show first; words
 filter, and text after a `:` is the input, as in `rx new session : notes` or
 `rx add host : studio studio.tail1234.ts.net`. What ends programs asks first: Enter again.

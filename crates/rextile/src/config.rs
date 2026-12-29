@@ -14,6 +14,7 @@ const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
 
 #[derive(Debug, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// The Rex server's endpoint; `--server` and `REX_SERVER` override it.

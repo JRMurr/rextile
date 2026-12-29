@@ -27790,11 +27790,13 @@ let
               "termios"
             ];
           }
+          "schemars"
           {
             name = "tokio";
             packageId = "tokio";
             features = [ "test-util" ];
           }
+          "ts-rs"
         ];
 
       };
@@ -28960,6 +28962,7 @@ let
           "uuid1" = [ "dep:uuid1" ];
         };
         resolvedDefaultFeatures = [
+          "default"
           "derive"
           "indexmap2"
           "schemars_derive"
@@ -32237,6 +32240,95 @@ let
         features = {
           "with-gpl-data" = [ "dep:tree_magic_db" ];
         };
+      };
+      "ts-rs" = rec {
+        crateName = "ts-rs";
+        version = "12.0.1";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "1n1if87wnpdg3p7gzibkn0l79cax29cgbaallm3isaarcq350q3m";
+        authors = [ "Moritz Bischof <moritz.bischof1@gmail.com>" ];
+        dependencies = [
+          {
+            name = "thiserror";
+            packageId = "thiserror 2.0.21";
+          }
+          "ts-rs-macros"
+        ];
+        features = {
+          "arrayvec" = [ "dep:arrayvec" ];
+          "arrayvec-impl" = [ "arrayvec" ];
+          "bigdecimal" = [ "dep:bigdecimal" ];
+          "bigdecimal-impl" = [ "bigdecimal" ];
+          "bson" = [ "dep:bson" ];
+          "bson-uuid-impl" = [ "bson" ];
+          "bytes" = [ "dep:bytes" ];
+          "bytes-impl" = [ "bytes" ];
+          "chrono" = [ "dep:chrono" ];
+          "chrono-impl" = [ "chrono" ];
+          "default" = [ "serde-compat" ];
+          "dprint-plugin-typescript" = [ "dep:dprint-plugin-typescript" ];
+          "format" = [ "dprint-plugin-typescript" ];
+          "heapless" = [ "dep:heapless" ];
+          "heapless-impl" = [ "heapless" ];
+          "indexmap" = [ "dep:indexmap" ];
+          "indexmap-impl" = [ "indexmap" ];
+          "jiff" = [ "dep:jiff" ];
+          "jiff-impl" = [ "jiff" ];
+          "no-serde-warnings" = [ "ts-rs-macros/no-serde-warnings" ];
+          "ordered-float" = [ "dep:ordered-float" ];
+          "ordered-float-impl" = [ "ordered-float" ];
+          "semver" = [ "dep:semver" ];
+          "semver-impl" = [ "semver" ];
+          "serde-compat" = [ "ts-rs-macros/serde-compat" ];
+          "serde-json-impl" = [ "serde_json" ];
+          "serde_json" = [ "dep:serde_json" ];
+          "smol_str" = [ "dep:smol_str" ];
+          "smol_str-impl" = [ "smol_str" ];
+          "tokio" = [ "dep:tokio" ];
+          "tokio-impl" = [ "tokio" ];
+          "url" = [ "dep:url" ];
+          "url-impl" = [ "url" ];
+          "uuid" = [ "dep:uuid" ];
+          "uuid-impl" = [ "uuid" ];
+        };
+        resolvedDefaultFeatures = [
+          "default"
+          "serde-compat"
+        ];
+      };
+      "ts-rs-macros" = rec {
+        crateName = "ts-rs-macros";
+        version = "12.0.1";
+        edition = "2021";
+        sha256 = "1ajjnsl39fz492mrqpjkkrrh8s5shl5ghjv7kvpqhydwa7m0xn9q";
+        procMacro = true;
+        authors = [ "Moritz Bischof <moritz.bischof1@gmail.com>" ];
+        dependencies = [
+          "proc-macro2"
+          "quote"
+          {
+            name = "syn";
+            packageId = "syn 2.0.119";
+            features = [
+              "full"
+              "extra-traits"
+            ];
+          }
+          {
+            name = "termcolor";
+            packageId = "termcolor";
+            optional = true;
+          }
+        ];
+        features = {
+          "serde-compat" = [ "termcolor" ];
+          "termcolor" = [ "dep:termcolor" ];
+        };
+        resolvedDefaultFeatures = [
+          "serde-compat"
+          "termcolor"
+        ];
       };
       "ttf-parser" = rec {
         crateName = "ttf-parser";

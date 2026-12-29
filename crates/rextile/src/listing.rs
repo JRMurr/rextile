@@ -17,11 +17,14 @@ const LOCAL_HEADER: &str = "local";
 pub const VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Listing {
     pub version: u32,
     /// Whether the configured server is reachable.
     pub connected: bool,
     pub hosts: Vec<HostEntry>,
+    /// Every session's tabs and blocks. Its fields can change between releases.
+    #[cfg_attr(test, ts(type = "unknown[]"))]
     pub sessions: Vec<SessionEntry>,
     pub forwards: Vec<ForwardEntry>,
     pub overview: Overview,
@@ -29,6 +32,7 @@ pub struct Listing {
 
 /// A forward the daemon keeps.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ForwardEntry {
     /// The port on this machine.
     pub local: u16,
@@ -38,6 +42,7 @@ pub struct ForwardEntry {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HostEntry {
     pub label: String,
     pub connected: bool,
@@ -91,6 +96,7 @@ pub struct BlockEntry {
 
 /// How much a notice matters: what to colour it by.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     NeedsUser,
@@ -102,6 +108,7 @@ pub enum Level {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Notice {
     pub level: Level,
     pub text: String,
@@ -109,6 +116,7 @@ pub struct Notice {
 
 /// The state at a glance.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Overview {
     /// The shown tab; of several, the last one shown.
     pub current: Option<Current>,
@@ -120,6 +128,7 @@ pub struct Overview {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Current {
     pub session: String,
     /// `None` for an unnamed tab without a title.
@@ -129,6 +138,7 @@ pub struct Current {
 
 /// Tabs at each level, on reachable servers.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Counts {
     pub needs_user: usize,
     pub error: usize,
@@ -139,6 +149,7 @@ pub struct Counts {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RowKind {
     /// A server's header.
@@ -151,6 +162,7 @@ pub enum RowKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Row {
     pub kind: RowKind,
     pub name: String,

@@ -10,6 +10,12 @@ result-*
 
 /target
 
+# What packaging/build.sh leaves for dist
+/packaging/rextile
+/packaging/rextile-term
+/packaging/rextile-mount
+/packaging/rex-or
+
 # hegel failure database
 .hegel/
 

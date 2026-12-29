@@ -17,8 +17,8 @@ services.rextile.mount.enable = true;
 It needs `fusermount3`. The NixOS module installs it. With home-manager on NixOS, set
 `programs.fuse.enable = true` in your NixOS config, unless your desktop already does.
 
-Elsewhere, install FUSE 3 from your distro, then build it in the
-[folder you cloned](install.md#other-distros):
+Elsewhere, install FUSE 3 from your distro. The [prebuilt binaries](install.md#prebuilt-binaries)
+include `rextile-mount`. From source, build it in the [folder you cloned](install.md#from-source):
 
 ```sh
 cargo build --release -p rextile-mount

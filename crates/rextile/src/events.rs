@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::listing::{Level, Listing, SessionEntry, TabEntry};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     SessionCreated(Place),
@@ -50,6 +51,7 @@ impl Event {
 
 /// Where it happened.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Place {
     pub session_id: String,
     pub session: String,

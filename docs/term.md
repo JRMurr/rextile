@@ -12,22 +12,49 @@ services.rextile.term = {
 };
 ```
 
-Elsewhere, [build it](install.md#other-distros) and set `term` in the [config](config.md), with
+Elsewhere, [install it](install.md#other-distros) and set `term` in the [config](config.md), with
 options if you like: `term = "rextile-term --font 'Fira Code' --theme Nord"`.
 
 ## Keys and mouse
 
-Its keys are Ghostty's: Ctrl+Shift+C and Ctrl+Shift+V copy and paste, Shift+PageUp and
-Shift+PageDown scroll, and Shift with the mouse selects in a program that takes the mouse. Selected
-text pastes with the middle button. Ctrl with a click opens a link, with Shift too in a program that
-takes the mouse; it goes the way of `rex open`, so another machine's `localhost` pages work. Pasting
-an image puts it on the pane's machine and types its path, which is how Claude Code there takes one.
-Files dropped on a pane go the same way, and those dropped on Rex's file browser are copied to its
-folder; pasting files copied in a file manager does the same.
+Its keys are Ghostty's:
 
-Ctrl+Shift+F finds text, scrollback included: Enter goes to older matches, Shift+Enter to newer ones,
-and Escape ends it. Ctrl with +, - or 0 changes the font's size in one window. A paste that could run
-at once, such as several lines in a program that doesn't expect pastes, waits for Enter.
+| Key | Does |
+| --- | --- |
+| `Ctrl+Shift+C` | Copies the selected text |
+| `Ctrl+Shift+V` | Pastes |
+| `Shift+Insert` | Pastes the text selected last |
+| `Shift+PageUp` / `Shift+PageDown` | Scrolls a page |
+| `Shift+Home` / `Shift+End` | Scrolls to the top or bottom |
+| `Ctrl++` / `Ctrl+-` | Makes the font bigger or smaller, in this window only |
+| `Ctrl+0` | Puts the font back to its usual size |
+| `Ctrl+Shift+F` | Finds text, scrollback included |
+
+While finding text:
+
+| Key | Does |
+| --- | --- |
+| `Enter` or `Up` | Goes to the next older match |
+| `Shift+Enter` or `Down` | Goes to the next newer match |
+| `Escape` | Ends the search |
+
+With the mouse:
+
+| Mouse | Does |
+| --- | --- |
+| Middle click | Pastes the text selected last |
+| `Ctrl` + click | Opens a link |
+| `Shift` + drag | Selects text in a program that takes the mouse |
+| `Ctrl+Shift` + click | Opens a link in a program that takes the mouse |
+
+Links go the way of `rex open`, so another machine's `localhost` pages work.
+
+A paste that could run at once, such as several lines in a program that doesn't expect pastes, waits
+for `Enter`; `Escape` cancels it.
+
+Pasting an image puts it on the pane's machine and types its path, which is how Claude Code there
+takes one. Files dropped on a pane go the same way, and those dropped on Rex's file browser are
+copied to its folder; pasting files copied in a file manager does the same.
 
 ## Themes and Ghostty's config
 

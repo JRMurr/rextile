@@ -1,0 +1,5 @@
+# Steps that dist puts in release.yml before the build. The version is flake.nix's.
+- name: Install Zig, for libghostty-vt
+  uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+  with:
+    version: 0.17.1

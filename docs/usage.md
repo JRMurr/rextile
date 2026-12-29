@@ -19,7 +19,7 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 ## Custom actions
 
 Actions you define with [`rex.action`](https://www.superlogical.com/rex/docs/customize/actions) in
-Rex's config are in `rextile menu` and the DankMaterialShell launcher. When one
+Rex's config are in `rextile menu` and the DUX shell launcher. When one
 [asks you something](https://www.superlogical.com/rex/docs/customize/custom-ui), rextile opens a
 floating window: type to answer or filter, Enter to confirm, Tab to tick one of several, Escape to
 cancel. Item icons aren't shown, and `rex.server` finds no other servers.
