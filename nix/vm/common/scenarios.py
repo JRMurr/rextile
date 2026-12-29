@@ -203,6 +203,49 @@ with subtest("back returns a pane moved to another workspace to its tab, shown")
     rextile("kill mirrored")
     wait_panes(2)
 
+with subtest("the focused window and Rex's focused block follow each other"):
+    aims = new("aims", split("horizontal", SHELL, SHELL))
+    left, right = blocks("aims")
+    rextile("show aims")
+    wait_panes(4)
+
+    def agree(block, what):
+        def same():
+            in_rex = rex_call("session.view", aims)["windows"][0].get("focused_block_id")
+            return pane(block).focused and in_rex == block
+
+        wait_for(same, what, 30)
+        # What follows changes nothing.
+        time.sleep(1 * SLOW)
+        assert same(), (what, panes())
+
+    for block in (left, right, left):
+        focus(block_class(block))
+        agree(block, "Rex to follow the window")
+    rex_call("session.focus_direction", aims | {"direction": "right"})
+    agree(right, "the window to follow Rex")
+    for block in [left, right] * 5 + [left]:
+        focus(block_class(block))
+    agree(left, "quick changes to settle")
+
+    rex_call("session.float_block", aims | {"block_id": right, "bounds": [0.5, 0.2, 0.4, 0.4]})
+    wait_float(right, [0.5, 0.2, 0.4, 0.4], "the block to float")
+    # In front of the other, it is on no side of it.
+    rex_call("session.focus_next_pane", aims)
+    agree(right, "a floating window to follow Rex")
+    focus(block_class(left))
+    agree(left, "Rex to leave a floating pane")
+
+    # Another client's doing, maybe.
+    rextile("show work")
+    wait_for(lambda: any(pane(b).focused for b in blocks("work")), "the other tab's focus")
+    [looked_at] = [b for b in blocks("work") if pane(b).focused]
+    rex_call("session.focus_block", aims | {"block_id": right})
+    time.sleep(1 * SLOW)
+    assert pane(looked_at).focused and on_screen() == home("work"), (panes(), outputs())
+    rextile("kill aims")
+    wait_panes(2)
+
 with subtest("a block floated in Rex floats where Rex has it, minimizes, and tiles again"):
     floats = new("floats", split("horizontal", SHELL, SHELL))
     stays, floated = blocks("floats")

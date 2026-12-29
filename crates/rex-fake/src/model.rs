@@ -1,6 +1,8 @@
 //! A session as Rex keeps it, and what Rex does to it when asked: the requests rextile makes,
-//! refused where Rex refuses them. A test holds it against the real one. It knows no focus, which
-//! brings a minimized layer back in Rex.
+//! refused where Rex refuses them. A test holds it against the real one, but for the focus: which
+//! block gets it from one that leaves, and that this brings a minimized layer back.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -19,6 +21,10 @@ type Refusal = &'static str;
 pub struct Model {
     pub session: String,
     pub windows: Vec<Window>,
+    /// The window it shows.
+    active: Option<String>,
+    /// The focused block of each window.
+    focused: BTreeMap<String, String>,
     revision: u64,
     /// Numbers what is made here.
     made: usize,
@@ -77,6 +83,13 @@ impl Window {
 
     fn holds(&self, block: &str) -> bool {
         self.blocks().contains(&block)
+    }
+
+    /// Its blocks that aren't minimized.
+    fn shown(&self) -> Vec<&str> {
+        let layers = self.layers.iter().filter(|layer| !layer.minimized);
+        let trees = self.tiled.iter().chain(layers.map(|layer| &layer.tree));
+        trees.flat_map(Node::blocks).collect()
     }
 }
 
@@ -195,13 +208,26 @@ impl Model {
                     .collect(),
             }
         });
-        Self {
+        let mut model = Self {
             session: text(&view["session_id"]),
             windows: windows.collect(),
+            active: view["active_window_id"].as_str().map(str::to_string),
+            focused: BTreeMap::new(),
             revision: view["revision"].as_u64().unwrap_or(1),
             made: 0,
             closed: Vec::new(),
-        }
+        };
+        model.pass_focus();
+        model
+    }
+
+    /// The focused block of a window.
+    pub fn focused(&self, window: &str) -> Option<&str> {
+        self.focused.get(window).map(String::as_str)
+    }
+
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
     }
 
     /// Whether the block closed last comes back to where it was.
@@ -222,15 +248,37 @@ impl Model {
         let mut done = json!({});
         match method {
             "session.view" => return Ok(self.view()),
-            "session.move_block" => self.move_block(
-                &block("block_id"),
-                &block("anchor_block_id"),
-                args["direction"].as_str().unwrap_or(HORIZONTAL),
-                args["side"].as_str() == Some(BEFORE),
-                // Rex takes 0 for none.
-                args["ratio"].as_f64().filter(|r| *r != 0.0).unwrap_or(0.5),
-            )?,
-            "session.swap_blocks" => self.swap(&block("block_id"), &block("other_block_id"))?,
+            "session.focus_block" => {
+                let (id, was) = (block("block_id"), self.clone());
+                self.focus(&id)?;
+                if (&was.active, &was.focused) == (&self.active, &self.focused) {
+                    return Ok(json!({"revision": self.revision}));
+                }
+            }
+            "session.move_block" => {
+                let moved = block("block_id");
+                let focused = self.focused.values().any(|b| *b == moved);
+                self.move_block(
+                    &moved,
+                    &block("anchor_block_id"),
+                    args["direction"].as_str().unwrap_or(HORIZONTAL),
+                    args["side"].as_str() == Some(BEFORE),
+                    // Rex takes 0 for none.
+                    args["ratio"].as_f64().filter(|r| *r != 0.0).unwrap_or(0.5),
+                )?;
+                if focused {
+                    self.focus(&moved)?;
+                }
+            }
+            "session.swap_blocks" => {
+                let pair = [block("block_id"), block("other_block_id")];
+                let active = self.active.as_ref().and_then(|w| self.focused.get(w));
+                let focused = active.filter(|b| pair.contains(b)).cloned();
+                self.swap(&pair[0], &pair[1])?;
+                if let Some(focused) = focused {
+                    self.focus(&focused)?;
+                }
+            }
             "session.resize_pane" => self.resize_pane(args)?,
             "session.float_block" => self.float_block(&block("block_id"), &args["bounds"])?,
             "session.resize_layer" => {
@@ -252,6 +300,10 @@ impl Model {
                 if front {
                     self.raise(args)?;
                 }
+                if args["focus"] == true {
+                    let first = self.layer(args)?.tree.blocks()[0].to_string();
+                    self.focus(&first)?;
+                }
             }
             "session.new_split" => {
                 let made = self.name("block");
@@ -262,11 +314,15 @@ impl Model {
                     args["side"].as_str() == Some(BEFORE),
                     0.5,
                 )?;
+                if args["focus"] == true {
+                    self.focus(&made)?;
+                }
                 done["block_ids"] = json!([made]);
             }
             "session.new_window" => {
                 let (id, made) = (self.name("window"), self.name("block"));
                 done = json!({"window_id": id, "block_ids": [made]});
+                self.active = Some(id.clone());
                 self.windows.push(Window {
                     id,
                     tiled: Some(Node::Block(made)),
@@ -281,6 +337,7 @@ impl Model {
             "block.close" => self.close(&block("block_id"))?,
             _ => return Err("method_not_found"),
         }
+        self.pass_focus();
         self.revision += 1;
         done["revision"] = json!(self.revision);
         Ok(done)
@@ -314,11 +371,14 @@ impl Model {
                     "layout": layer.tree.json(layer.bounds), "blocks": info(&layer.tree),
                 })
             }));
-            json!({"window_id": window.id, "label": "tab", "layers": layers})
+            json!({
+                "window_id": window.id, "label": "tab", "layers": layers,
+                "focused_block_id": self.focused(&window.id),
+            })
         });
         json!({
             "session_id": self.session, "label": "work", "revision": self.revision,
-            "active_window_id": self.windows.first().map(|w| &w.id),
+            "active_window_id": self.active,
             "windows": windows.collect::<Vec<_>>(),
         })
     }
@@ -387,10 +447,41 @@ impl Model {
                 layers: Vec::new(),
             });
         }
+        self.focus(&closed.block)?;
         self.revision += 1;
         Ok(json!({
             "session_id": self.session, "window_id": window, "block_id": closed.block,
         }))
+    }
+
+    /// Focus a block, which brings back its layer and shows its window.
+    fn focus(&mut self, block: &str) -> Result<(), Refusal> {
+        let mut windows = self.windows.iter_mut();
+        let window = windows.find(|w| w.holds(block)).ok_or(NOT_FOUND)?;
+        for layer in window.layers.iter_mut().filter(|l| l.tree.holds(block)) {
+            layer.minimized = false;
+        }
+        self.active = Some(window.id.clone());
+        self.focused.insert(window.id.clone(), block.into());
+        self.pass_focus();
+        Ok(())
+    }
+
+    /// Where the focused block or the active window went, another takes its place.
+    fn pass_focus(&mut self) {
+        let mut focused = BTreeMap::new();
+        for window in &self.windows {
+            let shown = window.shown();
+            let had = self.focused.get(&window.id);
+            let had = had.filter(|had| shown.contains(&had.as_str())).cloned();
+            let next = had.or_else(|| shown.first().map(|block| block.to_string()));
+            focused.extend(next.map(|block| (window.id.clone(), block)));
+        }
+        self.focused = focused;
+
+        let active = self.active.take();
+        let there = active.filter(|id| self.windows.iter().any(|w| w.id == *id));
+        self.active = there.or_else(|| self.windows.first().map(|w| w.id.clone()));
     }
 
     fn layer(&mut self, args: &Value) -> Result<&mut Layer, Refusal> {

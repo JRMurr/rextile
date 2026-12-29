@@ -25,6 +25,8 @@ const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
 const RIGHT: &str = "window:00000000-0000-0000-0000-00000000000b";
 /// No tab has it.
 const GONE: &str = "window:00000000-0000-0000-0000-000000000099";
+const IDLE: &str = "idle";
+const FOCUS: &str = "session.focus_block";
 /// Closer than this, places are the same.
 const NOISE: f64 = 1e-9;
 
@@ -64,7 +66,7 @@ struct Rex(Arc<Mutex<Held>>);
 
 struct Held {
     model: Model,
-    /// How many changes were asked for, taken or not.
+    /// How many changes were asked for, taken or not. The focus is none.
     asked: usize,
     line: Line,
 }
@@ -75,6 +77,8 @@ enum Line {
     Up,
     /// It drops at the next request.
     Dropping,
+    /// Up, but an action runs, and the focus calls wait for it: these so far.
+    Busy(Vec<Value>),
 }
 
 impl Rex {
@@ -101,6 +105,21 @@ impl Rex {
             *line = Line::Up;
             return Answer::HangUp;
         }
+        if let Line::Busy(waiting) = line {
+            if method == FOCUS {
+                waiting.push(payload.clone());
+                return Answer::Silence;
+            }
+            // How the test ends the action.
+            if method == "session.set_label" && payload["label"] == IDLE {
+                let [first] = &waiting[..] else {
+                    panic!("not one focus call waits: {waiting:?}");
+                };
+                let done = model.call(FOCUS, first).unwrap();
+                *line = Line::Up;
+                return Answer::Late(done, json!({}), vec![model.changed()]);
+            }
+        }
         // How the test has another client make a change.
         if method == "session.set_label" {
             let request: Value = serde_json::from_str(payload["label"].as_str().unwrap()).unwrap();
@@ -115,7 +134,7 @@ impl Rex {
             return one_session(method, payload);
         }
 
-        *asked += 1;
+        *asked += usize::from(method != FOCUS);
         match model.call(method, payload) {
             Ok(done) => Answer::Then(done, vec![model.changed()]),
             Err(code) => Answer::Refuse(code),
@@ -258,7 +277,13 @@ fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
             return Some(format!("{tab} floats {floats:?}, not {wanted:?}"));
         }
     }
-    None
+
+    let focused = wm.focused_class().as_deref().and_then(class_block)?;
+    let mut windows = model.windows.iter();
+    let tab = windows.find(|w| w.blocks().contains(&focused.as_str()))?;
+    let rexs = model.focused(&tab.id);
+    let at_home = wm.home(&focused) == Some(workspace(SESSION, &tab.id));
+    (at_home && rexs != Some(&focused)).then(|| format!("{focused} has the focus, not {rexs:?}"))
 }
 
 /// How long the daemon has to act in each second of its clock.
@@ -469,6 +494,124 @@ async fn a_minimized_pane_left_alone_gets_the_focus() {
     assert_eq!(rig.wm.focused_class(), Some(block_class(&block(6))));
 }
 
+async fn focus_elsewhere(rig: &Rig, rex: &Rex, n: usize) {
+    elsewhere(FOCUS, json!({"block_id": block(n)})).await;
+    settled(rig, rex).await;
+}
+
+#[tokio::test]
+async fn focusing_a_window_focuses_its_block_in_rex() {
+    let (rig, rex) = start_with("focus-told", with_floats()).await;
+
+    for (tab, n) in [(LEFT, 1), (LEFT, 5), (LEFT, 2), (RIGHT, 3)] {
+        rig.wm.show(&workspace(SESSION, tab)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(n))));
+
+        let told = || rex.model().focused(tab) == Some(&block(n));
+        eventually("Rex to hear of the focus", || {
+            told() && rex.model().active() == Some(tab)
+        })
+        .await;
+        settled(&rig, &rex).await;
+        assert_eq!(rig.wm.focused_class(), Some(block_class(&block(n))));
+    }
+}
+
+/// As a holding down of a focus key has it.
+#[tokio::test]
+async fn quick_changes_of_the_focus_settle_on_the_last() {
+    let (rig, rex) = start("focus-quick").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+
+    for n in [1, 2].into_iter().cycle().take(21) {
+        rig.wm.focus(Some(&block_class(&block(n))));
+        tokio::task::yield_now().await;
+    }
+
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+}
+
+/// Rex answers a focus call only once an action that runs is over.
+#[tokio::test]
+async fn a_late_answer_leaves_the_focus_where_the_user_moved_it() {
+    let (rig, rex) = start("focus-late").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    rex.0.lock().unwrap().line = Line::Busy(Vec::new());
+    rig.wm.focus(Some(&block_class(&block(2))));
+    let waiting = || match &rex.0.lock().unwrap().line {
+        Line::Busy(waiting) => waiting.len(),
+        _ => 0,
+    };
+    eventually("a focus call", || waiting() == 1).await;
+    for n in [1, 2, 1] {
+        rig.wm.focus(Some(&block_class(&block(n))));
+        // It answers others, and reads the session meanwhile.
+        elsewhere("session.new_window", json!({"layout": shell()})).await;
+        send(&Request::Ls).await.unwrap();
+    }
+
+    let idle = Rename {
+        target: SESSION.into(),
+        label: IDLE.into(),
+    };
+    send(&Request::Rename(idle)).await.unwrap();
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+}
+
+#[tokio::test]
+async fn the_focus_follows_rexs_within_the_tab_the_user_is_in() {
+    let (rig, rex) = start_with("focus-follows", with_floats()).await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    for n in [2, 5, 1] {
+        focus_elsewhere(&rig, &rex, n).await;
+        assert_eq!(rig.wm.focused_class(), Some(block_class(&block(n))));
+    }
+}
+
+/// Another client may have moved it.
+#[tokio::test]
+async fn rexs_focus_leaves_a_user_elsewhere_be() {
+    let (rig, rex) = start("focus-elsewhere").await;
+    let left = workspace(SESSION, LEFT);
+    rig.wm.show(&left).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    focus_elsewhere(&rig, &rex, 4).await;
+    focus_elsewhere(&rig, &rex, 3).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+    assert_eq!(rig.wm.shown(), Some(left));
+
+    rig.wm.focus(Some("firefox"));
+    elsewhere(FOCUS, json!({"block_id": block(2)})).await;
+    send(&Request::Ls).await.unwrap();
+    assert_eq!(rig.wm.focused_class().as_deref(), Some("firefox"));
+}
+
+#[tokio::test]
+async fn a_focus_moved_while_rex_is_away_is_told_once_it_is_back() {
+    let (rig, rex) = start("focus-away").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(1))));
+    settled(&rig, &rex).await;
+
+    rex.drop_line(FOCUS, json!({"block_id": block(3)})).await;
+    rig.wm.focus(Some(&block_class(&block(2))));
+
+    back_up(&rig).await;
+    settled(&rig, &rex).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(&block(2))));
+    assert_eq!(rex.model().active(), Some(LEFT));
+}
+
 /// The one that had the focus leaves before the other is there.
 #[tokio::test]
 async fn a_pane_swapped_into_the_tab_on_screen_gets_the_focus() {
@@ -548,6 +691,7 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
     };
 
     let methods = vec![
+        FOCUS,
         "session.move_block",
         "session.swap_blocks",
         "session.resize_pane",
@@ -568,6 +712,7 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
             "block_id": block(), "anchor_block_id": block(), "direction": direction(),
             "side": tc.draw(gs::sampled_from(vec!["before", "after"])), "ratio": ratio(),
         }),
+        FOCUS => json!({"block_id": block()}),
         "session.swap_blocks" => json!({"block_id": block(), "other_block_id": block()}),
         "session.resize_pane" => json!({
             "direction": direction(), "before_block_id": block(), "after_block_id": block(),
@@ -597,7 +742,9 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
 }
 
 /// Often enough each.
-const STEPS: [&str; 19] = [
+const STEPS: [&str; 21] = [
+    "focus",
+    "focus",
     "elsewhere",
     "elsewhere",
     "float",
@@ -672,6 +819,20 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             tc.note(&format!("{what} with {focus:?} focused"));
             // One that can't be done is refused.
             let _ = send(&request).await;
+        }
+        "focus" if any.iter().any(|b| rig.wm.home(b) == rig.wm.shown()) => {
+            let there = any.iter().filter(|b| rig.wm.home(b) == rig.wm.shown());
+            let there: Vec<String> = there.cloned().collect();
+            let quick = tc.draw(gs::vecs(gs::sampled_from(there)).min_size(1).max_size(5));
+            tc.note(&format!("focus {quick:?}"));
+            for block in &quick {
+                rig.wm.focus(Some(&block_class(block)));
+            }
+            if pace == Pace::Settling {
+                settled(rig, rex).await;
+                let last = quick.last().map(|block| block_class(block));
+                assert_eq!(rig.wm.focused_class(), last);
+            }
         }
         "drag" if !floating.is_empty() => {
             let part =

@@ -134,15 +134,28 @@ impl Control {
         method: &str,
         payload: impl Serialize,
     ) -> Result<T> {
-        let (reply, response) = oneshot::channel();
         let payload = serde_json::to_value(payload)?;
+        self.send(method, payload).await?.await
+    }
+
+    /// The same, but give the response to wait for once the request is sent: before any that
+    /// follows.
+    pub async fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> Result<impl Future<Output = Result<T>> + use<T>> {
+        let (reply, response) = oneshot::channel();
+        let method = method.to_string();
         self.requests
-            .send((method.to_string(), payload, reply))
+            .send((method.clone(), payload, reply))
             .await
             .map_err(|_| Lost)?;
 
-        let value = response.await.map_err(|_| Lost)??;
-        serde_json::from_value(value).with_context(|| format!("reading {method} result"))
+        Ok(async move {
+            let value = response.await.map_err(|_| Lost)??;
+            serde_json::from_value(value).with_context(|| format!("reading {method} result"))
+        })
     }
 
     /// Call one of a terminal block's own methods, such as `write`.

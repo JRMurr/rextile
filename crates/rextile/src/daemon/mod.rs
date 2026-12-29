@@ -7,6 +7,7 @@ mod closing;
 mod customs;
 mod endings;
 mod float;
+mod focus;
 mod forwards;
 mod hosts;
 mod kind;
@@ -42,6 +43,7 @@ use client_actions::Finished;
 use closing::{Closing, Step};
 use endings::Endings;
 use float::{Floated, Left};
+use focus::Focus;
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
@@ -111,6 +113,7 @@ struct Daemon {
     /// The block that Rex and the window manager last agreed fills each tab on screen, by
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
+    focus: Focus,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -174,6 +177,7 @@ async fn run_in(
         closed: Vec::new(),
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
+        focus: Focus::default(),
         held: None,
     };
     daemon.install().await?;
@@ -197,6 +201,7 @@ async fn run_in(
                 }
             }
             Some(finished) = runs.recv() => daemon.finish(finished).await,
+            Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
             // Published below.
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
@@ -246,8 +251,10 @@ impl Daemon {
         match news {
             News::Up(up) => {
                 self.up(host, up);
+                self.forget_focus(host);
                 self.sync().await?;
                 self.look().await?;
+                self.tell_focus().await?;
                 let held = self.sessions.values().filter(|s| s.host == host).count();
                 eprintln!("rextile: connected to {}, {held} sessions", self.name(host));
                 return Ok(());
@@ -522,6 +529,7 @@ impl Daemon {
                 }
                 // It may be in another tab, where Rex has it by now, or doesn't take it.
                 self.reread(&intent).await?;
+                self.focus.owe();
             }
             Event::FloatDropped { block } => {
                 self.held = None;
@@ -531,6 +539,7 @@ impl Daemon {
             }
             // One that is dragged keeps the focus.
             Event::WindowFocused { class } => {
+                self.tell_focus().await?;
                 let held = self.held.take_if(|held| block_class(held) != class);
                 if held.is_none() {
                     return Ok(());
@@ -606,6 +615,8 @@ impl Daemon {
         self.float().await;
         // Trees first, so that each window lands in place as it opens.
         self.push().await;
+        // While the window that Rex moved the focus from is there.
+        logged(self.follow_focus().await);
         let heir = self.heir(&actions).await?;
         for action in actions {
             if let Err(err) = self.act(action).await {
@@ -619,7 +630,7 @@ impl Daemon {
         }
         // Last, so that it knows which windows are yet to open.
         self.zoom().await;
-        Ok(())
+        self.tell_owed().await
     }
 
     /// The tab with the focus and the address of a window about to come into it, if any.

@@ -58,6 +58,8 @@ pub struct Window {
     pub minimized: Vec<Float>,
     /// The block that fills the tab, in front of the others.
     pub zoomed: Option<String>,
+    /// The block that has Rex's focus in the tab, unless it can't be shown.
+    pub focused: Option<String>,
 }
 
 /// A block over a tab's layout.
@@ -339,6 +341,8 @@ impl Session {
                 let zoomed = window.zoomed_block_id.as_ref();
                 let zoomed = zoomed.or(window.tiled_zoomed_block_id.as_ref());
                 let zoomed = zoomed.filter(|block| blocks.contains(block)).cloned();
+                let focused = window.focused_block_id.as_ref();
+                let focused = focused.filter(|block| blocks.contains(block)).cloned();
                 Window {
                     id: window.window_id.clone(),
                     label: window.label.clone(),
@@ -347,6 +351,7 @@ impl Session {
                     floats,
                     minimized,
                     zoomed,
+                    focused,
                 }
             })
             .collect::<Vec<Window>>();
@@ -495,6 +500,8 @@ pub struct ViewWindow {
     pub label: String,
     #[serde(default)]
     pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub focused_block_id: Option<String>,
     /// The focused block, if zoomed.
     #[serde(default)]
     pub zoomed_block_id: Option<String>,

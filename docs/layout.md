@@ -1,5 +1,11 @@
 # Layout
 
+## Focus
+
+Focusing a pane's window focuses its block in Rex. When Rex's focus moves, as a Neovim navigator
+plugin or another client does it, the window focus follows only if you are on the pane it moved
+from: your focus is never taken from another tab or program.
+
 ## Floating panes
 
 A pane floated in Rex (`session.float_block`, `session.new_layer`) floats here too, at the same

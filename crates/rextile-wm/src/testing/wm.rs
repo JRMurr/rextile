@@ -451,10 +451,14 @@ impl FakeWm {
         }
         let mut windows = state.windows.iter();
         let window = windows.find(|w| Some(w.class.as_str()) == class);
-        match window.map(|w| w.address.clone()) {
-            Some(address) => state.focus(Some(&address)),
-            None => state.focused = None,
+        let Some(window) = window.cloned() else {
+            state.focused = None;
+            return;
+        };
+        if let Some(tab) = window.hidden.filter(|_| window.zoom == Zoom::Out) {
+            state.end_zoom(&tab);
         }
+        state.focus(Some(&window.address));
     }
 
     pub fn focused_class(&self) -> Option<String> {

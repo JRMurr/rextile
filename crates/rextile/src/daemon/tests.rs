@@ -66,6 +66,45 @@ async fn a_silent_host_leaves_local_commands_prompt() {
     assert!(!rig.daemon.is_finished());
 }
 
+/// Each focus is told to the host of its pane. One that doesn't answer holds up nothing.
+#[tokio::test]
+async fn a_silent_host_is_told_the_focus_and_leaves_commands_prompt() {
+    const ATTICS: &str = "session:00000000-0000-0000-0000-0000000000a0";
+    const ATTIC_TAB: &str = "window:00000000-0000-0000-0000-0000000000a1";
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let attic_told = told.clone();
+    let attic = fake_rex(
+        &scratch("focus-attic"),
+        move |method, payload| match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [{"session_id": ATTICS}]})),
+            "session.view" => Answer::Ok(view(ATTICS, ATTIC_TAB, &[FLOATED, OVER])),
+            "session.focus_block" => {
+                attic_told.lock().unwrap().push(payload["block_id"].clone());
+                Answer::Silence
+            }
+            _ => Answer::Ok(json!({})),
+        },
+    );
+    let rig = Rig::start("focus-host", move |method, payload| match method {
+        "hosts.list" => Answer::Ok(json!({"hosts": [
+            {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+        ]})),
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(ATTICS)).await;
+
+    send(&Request::Show(ATTIC_TAB.into())).await.unwrap();
+    eventually("the attic to hear of it", || {
+        !told.lock().unwrap().is_empty()
+    })
+    .await;
+    rig.wm.focus(Some(&block_class(FLOATED)));
+    let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+    listed.expect("a prompt answer").unwrap();
+    assert_eq!(told.lock().unwrap().len(), 1, "one at a time");
+}
+
 /// A host that is off when the daemon starts keeps no news back, and its sessions are no
 /// news once it is on.
 #[tokio::test]
@@ -1448,12 +1487,20 @@ async fn zooming(name: &str, refusal: Option<&'static str>) -> (Rig, Zoomed) {
     let zoomed = Zoomed::default();
     let rexs = zoomed.clone();
     let revision = Mutex::new(1);
+    let focused = Mutex::new(BLOCK.to_string());
     let rig = Rig::start(name, move |method, payload| {
         let mut zoomed = rexs.lock().unwrap();
         let mut revision = revision.lock().unwrap();
+        let mut focused = focused.lock().unwrap();
+        // A change of it ends the zoom of another.
+        let mut focus = |block: &str, zoomed: &mut Option<String>| {
+            *focused = block.into();
+            zoomed.take_if(|zoomed| zoomed != block);
+        };
         match method {
             "session.view" => {
                 let mut view = view(SESSION, TAB, &[BLOCK, FLOATED, OVER]);
+                view["windows"][0]["focused_block_id"] = json!(*focused);
                 view["revision"] = json!(*revision);
                 view["windows"][0]["tiled_zoomed_block_id"] = json!(*zoomed);
                 return Answer::Ok(view);
@@ -1463,6 +1510,7 @@ async fn zooming(name: &str, refusal: Option<&'static str>) -> (Rig, Zoomed) {
                     return Answer::Refuse(code);
                 }
                 let block = payload["block_id"].as_str().map(str::to_string);
+                focus(block.as_deref().unwrap(), &mut zoomed);
                 if payload["zoom"] == true {
                     *zoomed = block;
                 } else if *zoomed == block {
@@ -1472,15 +1520,26 @@ async fn zooming(name: &str, refusal: Option<&'static str>) -> (Rig, Zoomed) {
             "session.set_label" => {
                 let label = payload["label"].as_str().unwrap();
                 *zoomed = label.starts_with("block:").then(|| label.to_string());
+                if zoomed.is_some() {
+                    focus(label, &mut zoomed);
+                }
             }
+            "session.focus_block" => focus(payload["block_id"].as_str().unwrap(), &mut zoomed),
             _ => return one_session(method, payload),
         }
         *revision += 1;
-        Answer::Ok(json!({}))
+        Answer::Then(json!({"revision": *revision}), vec![changed(*revision)])
     })
     .await;
     rig.until(|listing| listing.contains(SESSION)).await;
     (rig, zoomed)
+}
+
+fn changed(revision: u64) -> Value {
+    json!({"type": "session_event", "payload": {
+        "session_id": SESSION,
+        "event": {"type": "session_view_changed", "payload": {"revision": revision}},
+    }})
 }
 
 async fn zoom_elsewhere(block: Option<&str>) {
@@ -1563,6 +1622,7 @@ async fn a_zoom_that_rex_refuses_is_undone() {
 enum Zooming {
     Elsewhere(Option<&'static str>),
     ByHand(&'static str, Zoom),
+    Focus(&'static str),
     /// The tab is hidden and shown again.
     Reshown,
 }
@@ -1574,11 +1634,12 @@ fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
     let mut steps = Vec::new();
     for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(6)) {
         let block = tc.draw(blocks());
-        steps.push(match tc.draw(gs::integers::<u8>().max_value(4)) {
+        steps.push(match tc.draw(gs::integers::<u8>().max_value(5)) {
             0 => Zooming::Elsewhere(None),
             1 => Zooming::Elsewhere(Some(block)),
             2 => Zooming::ByHand(block, Zoom::In),
             3 => Zooming::ByHand(block, Zoom::Out),
+            4 => Zooming::Focus(block),
             _ => Zooming::Reshown,
         });
     }
@@ -1600,6 +1661,11 @@ fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
                 Zooming::ByHand(block, zoom) => {
                     rig.wm.zoom_by_hand(block, zoom);
                     (zoom == Zoom::In).then_some(block)
+                }
+                // On another pane, it ends the zoom.
+                Zooming::Focus(block) => {
+                    rig.wm.focus(Some(&block_class(block)));
+                    wanted.filter(|zoomed| *zoomed == block)
                 }
                 Zooming::Reshown => {
                     send(&Request::Hide(TAB.into())).await.unwrap();
