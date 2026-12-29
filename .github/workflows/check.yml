@@ -1,5 +1,6 @@
 # Runs every flake check: the slow ones in a job each, the rest in one. No paths are left out: `all`
-# must report on every pull request, and what didn't change comes from the cache.
+# must report on every pull request, and what didn't change comes from the cache. A pull request runs
+# one VM test with Ghostty, and main all of them: rextile-term is the default.
 name: check
 
 on:
@@ -18,6 +19,8 @@ env:
   CHECKS: .#checks.x86_64-linux
   # Those with a job each, as a regular expression.
   SLOW: vm(-.*)?|rextile-(vt|wm)-tests
+  # Those of them that a pull request runs.
+  SLOW_IN_PR: vm-(term|dms)(-.*)?|vm-hypr-client|vm-common-hyprland|rextile-(vt|wm)-tests
   # Whether there is a token to push to the cache with.
   CACHIX: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
 
@@ -33,9 +36,11 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - id: slow
+        env:
+          WANTED: ${{ github.event_name == 'pull_request' && env.SLOW_IN_PR || env.SLOW }}
         run: |
           names=$(nix eval "$CHECKS" --json --apply \
-            "checks: builtins.filter (name: builtins.match \"$SLOW\" name != null) (builtins.attrNames checks)")
+            "checks: builtins.filter (name: builtins.match \"$WANTED\" name != null) (builtins.attrNames checks)")
           echo "names=$names" >> "$GITHUB_OUTPUT"
 
   rest:
