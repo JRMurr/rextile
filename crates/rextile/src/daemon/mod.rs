@@ -13,6 +13,7 @@ mod hosts;
 mod kind;
 mod last;
 mod launch;
+mod notify;
 mod open;
 mod operate;
 mod plan;
@@ -50,6 +51,7 @@ use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
 use launch::kill_terminal;
+use notify::Notifier;
 use operate::Operated;
 use plan::{Action, Known, Pane, World, adopted, plan};
 use prompts::{Prompts, Reply};
@@ -117,6 +119,7 @@ struct Daemon {
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
     focus: Focus,
+    notifier: Notifier,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -128,28 +131,36 @@ pub async fn run(
 ) -> Result<()> {
     let wm = wm::find()?;
     let listener = ipc::listen(&ipc::socket()?)?;
-    run_in(
+    let around = Around {
         wm,
-        endpoint,
-        launcher,
-        hook,
-        picker,
-        Last::load()?,
+        last: Last::load()?,
+        notifier: Notifier::start(),
         listener,
-    )
-    .await
+    };
+    run_in(around, endpoint, launcher, hook, picker).await
 }
 
-/// Run with what [`run`] finds in the environment.
-async fn run_in(
+/// What [`run`] finds in the environment.
+struct Around {
     wm: Arc<dyn Wm>,
+    last: Last,
+    notifier: Notifier,
+    listener: UnixListener,
+}
+
+async fn run_in(
+    around: Around,
     endpoint: String,
     launcher: Launcher,
     hook: Option<String>,
     picker: String,
-    last: Last,
-    listener: UnixListener,
 ) -> Result<()> {
+    let Around {
+        wm,
+        last,
+        notifier,
+        listener,
+    } = around;
     let mut wm_events = wm.events().await?;
     let (finished, mut runs) = mpsc::unbounded_channel();
     let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
@@ -182,6 +193,7 @@ async fn run_in(
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
         focus: Focus::default(),
+        notifier,
         held: None,
     };
     daemon.install().await?;
@@ -206,6 +218,7 @@ async fn run_in(
             }
             Some(finished) = runs.recv() => daemon.finish(finished).await,
             Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
+            Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
@@ -281,6 +294,7 @@ impl Daemon {
             News::Block(event) => {
                 if let RexEvent::Block { block, .. } = RexEvent::of(&event) {
                     self.report(block.raw);
+                    self.notify(host, &block).await?;
                 }
                 return Ok(());
             }
@@ -543,6 +557,9 @@ impl Daemon {
             }
             // One that is dragged keeps the focus.
             Event::WindowFocused { class } => {
+                if let Some(block) = class_block(&class) {
+                    self.notifier.clear(block);
+                }
                 self.tell_focus().await?;
                 let held = self.held.take_if(|held| block_class(held) != class);
                 if held.is_none() {

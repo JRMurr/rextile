@@ -25,7 +25,13 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ base.machine ];
     services.rextile.settings.hook = "line=$(cat); echo \"$REXTILE_EVENT $line\" >> /tmp/hook.log";
-    environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.websockets ])) ];
+    environment.systemPackages = [
+      (pkgs.python3.withPackages (ps: [
+        ps.dbus-python
+        ps.pygobject3
+        ps.websockets
+      ]))
+    ];
   };
 
   testScript =
@@ -364,6 +370,78 @@ pkgs.testers.runNixOSTest {
 
           rextile("kill mover")
           rextile("kill keeper")
+          wait_panes(0)
+
+      with subtest("a program's notification shows once, from a hidden tab too, and a click goes there"):
+          rex("new builds")
+          wait_for(lambda: listed("builds") is not None, "the session")
+          [builder] = tab("builds")["blocks"]
+          home = "special:" + tab("builds")["workspace"]
+
+          def say(osc):
+              # A pane shows one a second.
+              time.sleep(1)
+              command = f"printf '\\e]{osc}\\a'"
+              rex(f"send -b {builder} --submit {shlex.quote(command)}")
+
+          def asked():
+              lines = machine.succeed("cat /tmp/notifications").split("\n")[:-1]
+              return [json.loads(line) for line in lines]
+
+          def notified(count):
+              """What was notified: this many, and no more after a while."""
+              shown = lambda: [n for n in asked() if "id" in n]
+              wait_for(lambda: len(shown()) >= count, f"{count} notifications, not {asked()}")
+              time.sleep(3 * SLOW)
+              assert len(shown()) == count, asked()
+              return shown()
+
+          # Nothing on the bus shows notifications yet.
+          say("777;notify;Lost;gone")
+          machine.wait_until_succeeds(
+              "as-user journalctl --user -u rextile -o cat | grep -q 'showing a notification'",
+              timeout=10 * PATIENCE,
+          )
+          machine.succeed(
+              "as-user systemd-run --user --unit=notifications"
+              " python3 ${./notifications.py} /tmp/notifications"
+          )
+          machine.wait_until_succeeds(
+              "as-user busctl --user status org.freedesktop.Notifications", timeout=30 * PATIENCE
+          )
+
+          say("777;notify;Build;done")
+          [build] = notified(1)
+          assert (build["app"], build["title"], build["body"]) == ("rextile", "Build", "done"), build
+          assert panes() == [], panes()
+
+          machine.succeed(
+              "as-user busctl --user call org.freedesktop.Notifications"
+              f" /org/freedesktop/Notifications test.Desk Click u {build['id']}"
+          )
+          wait_for(lambda: shown_special() == home, "the tab")
+          wait_panes(1)
+          wait_for(lambda: focused_class() == block_class(builder), "the pane to be focused")
+          # Until it is live: what it is sent then goes to its terminal too.
+          machine.wait_until_succeeds(
+              "as-user hyprctl clients -j | jq -e '.[] | select(.class == \"" + block_class(builder) + "\")"
+              " | .title | startswith(\"builds\")'",
+              timeout=30 * PATIENCE,
+          )
+
+          say("9;1 < 2 & 3")
+          _, focused = notified(2)
+          assert focused["body"] == "1 &lt; 2 &amp; 3" and "builds" in focused["title"], focused
+          assert focused["timeout"] > 0, "a focused pane's goes away soon"
+
+          rextile("hide builds")
+          say("777;notify;Tests;failed")
+          _, _, tests = notified(3)
+          assert tests["timeout"] < 0, tests
+          rextile("show builds")
+          wait_for(lambda: {"closed": tests["id"]} in asked(), "focusing the pane to take it back")
+
+          rextile("kill builds")
           wait_panes(0)
 
       machine.succeed("as-user systemctl --user is-active rextile")

@@ -76,7 +76,7 @@ impl Daemon {
         }
     }
 
-    fn list_tab(&self, session: &Session, window: &Window) -> TabEntry {
+    pub(super) fn list_tab(&self, session: &Session, window: &Window) -> TabEntry {
         let workspace = workspace(&session.id, &window.id);
         let blocks: Vec<BlockEntry> = window.blocks.iter().map(|id| self.list_block(id)).collect();
         let status = Status::of(blocks.iter().flat_map(|b| &b.records));

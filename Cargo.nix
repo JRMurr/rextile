@@ -27772,6 +27772,15 @@ let
             name = "toml";
             packageId = "toml 0.9.12+spec-1.1.0";
           }
+          {
+            name = "zbus";
+            packageId = "zbus 6.8.0";
+            usesDefaultFeatures = false;
+            features = [
+              "default-rt"
+              "proxy"
+            ];
+          }
         ];
         devDependencies = [
           "hegeltest"

@@ -1,12 +1,18 @@
 //! Keeps a program's queries from the local terminal. Rex answers them, and also sends them here:
 //! a second answer would reach the program as typing. What the terminal has to act on, and would
 //! answer too, goes there with its answer turned off.
+//!
+//! Desktop notifications are kept from it too: the daemon shows them.
+
+use ghostty_vt::osc::{CommandType, Parser};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+/// Either cancels the sequence it is in.
+const CANCELS: [u8; 2] = [0x18, 0x1a];
 const ST_FINAL: u8 = b'\\';
 
-/// Longest sequence held while deciding whether it is a query; no real query is as long.
+/// Longest sequence held while deciding what it is; no real query is as long.
 const LONGEST_HELD: usize = 512;
 
 /// `CSI t` operations that ask for a size, position, state or title.
@@ -17,12 +23,15 @@ const WINDOW_REPORTS: [&[u8]; 9] = [
 const COLOR_COMMANDS: [&[u8]; 13] = [
     b"4", b"5", b"10", b"11", b"12", b"13", b"14", b"15", b"16", b"17", b"18", b"19", b"21",
 ];
+/// OSC commands that can show a notification.
+const NOTIFY_COMMANDS: [&[u8]; 2] = [b"9", b"777"];
 
+const OSC: &[u8] = b"\x1b]";
 const GRAPHICS: &[u8] = b"\x1b_G";
 /// In a graphics command: don't answer, not even that it failed.
 const QUIET: &[u8] = b"q=2";
 
-/// Removes queries from program output, chunk by chunk.
+/// Removes queries and notifications from program output, chunk by chunk.
 #[derive(Default)]
 pub struct Filter {
     state: State,
@@ -34,11 +43,11 @@ pub struct Filter {
 enum State {
     #[default]
     Ground,
-    /// In a sequence that may be a query.
+    /// In a sequence that may be one to remove.
     Holding,
-    /// Inside a query, dropping it up to its terminator.
+    /// Inside one to remove, dropping it up to its terminator.
     Dropping,
-    /// After ESC inside a query: its terminator, or a new sequence.
+    /// After ESC inside one to remove: its terminator, or a new sequence.
     DroppingEscape,
 }
 
@@ -46,14 +55,15 @@ enum State {
 #[derive(Debug, PartialEq)]
 enum Verdict {
     Undecided,
-    Query,
-    /// A query whose terminator is yet to come.
-    QueryStart,
+    /// A query or a notification.
+    Remove,
+    /// The same, with its terminator yet to come.
+    RemoveStart,
     Other,
 }
 
 impl Filter {
-    /// `chunk` without queries. A sequence that may be one waits for the next chunk.
+    /// `chunk` without queries and notifications. A sequence that may be one waits for the next chunk.
     pub fn filter(&mut self, chunk: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(chunk.len());
         for &byte in chunk {
@@ -71,7 +81,9 @@ impl Filter {
                 // ESC ends the sequence and starts another, unless it starts the terminator.
                 if self.held.len() > 1 && self.held.last() == Some(&ESC) && byte != ST_FINAL {
                     self.held.pop();
-                    out.append(&mut self.held);
+                    if !notifies(&self.held) {
+                        out.append(&mut self.held);
+                    }
                     self.hold();
                 }
                 self.held.push(byte);
@@ -99,7 +111,7 @@ impl Filter {
         let verdict = judge(&self.held);
         self.state = match verdict {
             Verdict::Undecided if self.held.len() < LONGEST_HELD => return,
-            Verdict::QueryStart => State::Dropping,
+            Verdict::RemoveStart => State::Dropping,
             _ => State::Ground,
         };
         if verdict == Verdict::Other
@@ -159,22 +171,26 @@ fn csi(body: &[u8]) -> Verdict {
         _ => false,
     };
     if query {
-        Verdict::Query
+        Verdict::Remove
     } else {
         Verdict::Other
     }
 }
 
-/// Colors. One that both sets and asks is dropped whole.
+/// Colors and notifications. One that both sets and asks is dropped whole.
 fn osc(body: &[u8]) -> Verdict {
     let Some(end) = body.iter().position(|&b| b == b';') else {
-        let command = COLOR_COMMANDS.iter().any(|c| c.starts_with(body));
+        let mut commands = COLOR_COMMANDS.iter().chain(&NOTIFY_COMMANDS);
+        let command = commands.any(|c| c.starts_with(body));
         return if command {
             Verdict::Undecided
         } else {
             Verdict::Other
         };
     };
+    if NOTIFY_COMMANDS.contains(&&body[..end]) {
+        return notification(body);
+    }
     if !COLOR_COMMANDS.contains(&&body[..end]) {
         return Verdict::Other;
     }
@@ -184,10 +200,48 @@ fn osc(body: &[u8]) -> Verdict {
     };
     let asks = |color: &[u8]| color == b"?" || color.ends_with(b"=?");
     if colors.split(|&b| b == b';').any(asks) {
-        Verdict::Query
+        Verdict::Remove
     } else {
         Verdict::Other
     }
+}
+
+fn notification(body: &[u8]) -> Verdict {
+    if body.last().is_some_and(|last| CANCELS.contains(last)) {
+        return Verdict::Other;
+    }
+    match terminated(body) {
+        Some(command) if shows_notification(command) => Verdict::Remove,
+        Some(_) => Verdict::Other,
+        // Only a notification is as long.
+        None if OSC.len() + body.len() >= LONGEST_HELD => Verdict::RemoveStart,
+        None => Verdict::Undecided,
+    }
+}
+
+/// Whether a sequence without its terminator is a notification: one that is cut short counts.
+fn notifies(sequence: &[u8]) -> bool {
+    sequence.strip_prefix(OSC).is_some_and(shows_notification)
+}
+
+fn shows_notification(command: &[u8]) -> bool {
+    if let Some(texts) = command.strip_prefix(b"777;notify;") {
+        return texts.contains(&b';');
+    }
+    command.starts_with(b"9;") && is_plain_osc_9(command)
+}
+
+/// Asks Ghostty's own parser, which Rex uses too: OSC 9 is also progress, folders and more. It
+/// panics on a command it finds invalid, which no OSC 9 this short is.
+fn is_plain_osc_9(command: &[u8]) -> bool {
+    let Ok(mut parser) = Parser::new() else {
+        return false;
+    };
+    for &byte in command {
+        parser.next_byte(byte);
+    }
+    let kind = parser.end(BEL).command_type();
+    matches!(kind, CommandType::ShowDesktopNotification)
 }
 
 /// `body` without the terminator it ends with, if it does.
@@ -200,7 +254,7 @@ fn terminated(body: &[u8]) -> Option<&[u8]> {
 fn dcs(body: &[u8]) -> Verdict {
     match body {
         b"" | b"+" | b"$" => Verdict::Undecided,
-        b"+q" | b"$q" => Verdict::QueryStart,
+        b"+q" | b"$q" => Verdict::RemoveStart,
         _ => Verdict::Other,
     }
 }
@@ -218,13 +272,13 @@ fn apc(body: &[u8]) -> Verdict {
 
     if let Some(control) = control.strip_suffix(b";") {
         return if asks(control) {
-            Verdict::QueryStart
+            Verdict::RemoveStart
         } else {
             Verdict::Other
         };
     }
     match terminated(control) {
-        Some(control) if asks(control) => Verdict::Query,
+        Some(control) if asks(control) => Verdict::Remove,
         Some(_) => Verdict::Other,
         None => Verdict::Undecided,
     }
@@ -244,7 +298,7 @@ fn quieted(sequence: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use hegel::generators::{integers, sampled_from, vecs};
+    use hegel::generators::{binary, integers, sampled_from, vecs};
 
     use super::*;
 
@@ -271,6 +325,9 @@ mod tests {
         b"\x1bP$qm\x1b\\",
         b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
         b"\x1b_Ga=q,i=1\x1b\\",
+        b"\x1b]777;notify;Build;done\x07",
+        b"\x1b]9;4 tests failed\x1b\\",
+        b"\x1b]9;42;\xc3\xa9\x07",
     ];
 
     const OTHERS: &[&[u8]] = &[
@@ -298,6 +355,12 @@ mod tests {
         b"\x1b]7;file://attic/home\x1b\\",
         b"\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;/wAA\x1b\\",
         b"\x1bPq#0;2;0;0;0\x1b\\",
+        // Progress and a folder.
+        b"\x1b]9;4;1;50\x07",
+        b"\x1b]9;9;/srv\x1b\\",
+        b"\x1b]777;precmd\x1b\\",
+        // Cancelled.
+        b"\x1b]9;Build done\x18",
         // Cut short by what follows.
         b"\x1b]11;?\x1b[1m",
         b"\x1b[12\x1b[1m",
@@ -315,6 +378,8 @@ mod tests {
         ),
         (b"\x1b_Gm=0;/wAA\x1b\\", b"\x1b_Gm=0,q=2;/wAA\x1b\\"),
         (b"\x1b_G;/wAA\x1b\\", b"\x1b_Gq=2;/wAA\x1b\\"),
+        // A notification counts though it is cut short.
+        (b"\x1b]9;Build done\x1b[1m", b"\x1b[1m"),
     ];
 
     fn relayed(sequence: &'static [u8]) -> &'static [u8] {
@@ -345,6 +410,25 @@ mod tests {
             String::from_utf8_lossy(&filtered),
             String::from_utf8_lossy(&kept.concat())
         );
+    }
+
+    /// Whatever a program writes, cut short or not, its pane goes on.
+    #[hegel::test]
+    fn any_would_be_notification_is_judged(tc: hegel::TestCase) {
+        let command = tc.draw(sampled_from(NOTIFY_COMMANDS.to_vec()));
+        let start = tc.draw(sampled_from(vec![
+            "", ";", ";notify", ";notify;", ";1", ";4;", ";12;",
+        ]));
+        let rest = tc.draw(binary().max_size(2 * LONGEST_HELD));
+        let end = tc.draw(sampled_from(vec!["\x07", "\x1b\\", "\x1b[m", "\x18"]));
+        let output = [OSC, command, start.as_bytes(), &rest, end.as_bytes()].concat();
+        Filter::default().filter(&output);
+    }
+
+    #[test]
+    fn a_long_notification_is_removed_whole() {
+        let long = [b"\x1b]9;", &[b'x'; 2 * LONGEST_HELD][..], b"\x07after"].concat();
+        assert_eq!(Filter::default().filter(&long), b"after");
     }
 
     #[test]

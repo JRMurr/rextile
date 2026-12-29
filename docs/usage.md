@@ -16,6 +16,13 @@ If you already have Rex sessions, `rextile ls` lists them and `rextile show <ses
 If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 `journalctl --user -u rextile` if home-manager starts it.
 
+## Notifications
+
+What a program shows with OSC 9 or OSC 777 becomes a desktop notification, also from a tab you
+haven't opened or another host. Click it to go to its pane. A pane can show one a second, and the
+same one every 5 seconds. Ghostty's `desktop-notifications` setting doesn't apply; mute `rextile` in
+your notification server instead.
+
 ## Custom actions
 
 Actions you define with [`rex.action`](https://www.superlogical.com/rex/docs/customize/actions) in
