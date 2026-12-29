@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
+use super::client_actions::Finished;
 use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
@@ -138,9 +139,19 @@ impl Daemon {
             // An action can wait on the user.
             Ok(Request::Run(run)) => {
                 let running = self.running(run).await;
+                let finished = self.finished.clone();
                 tokio::spawn(async move {
-                    let ran = async { running?.await }.await;
-                    answer(&mut write, ran).await
+                    let (host, reply) = match async { running?.await }.await {
+                        Ok(ran) => ran,
+                        Err(err) => return answer(&mut write, Err(err)).await,
+                    };
+                    // The daemon performs what it queued, and answers.
+                    let _ = finished.send(Finished {
+                        host,
+                        reply,
+                        client: write,
+                    });
+                    Ok(())
                 });
                 return Ok(());
             }
@@ -168,7 +179,7 @@ impl Daemon {
         answer(&mut write, reply).await
     }
 
-    async fn handle(&mut self, request: Request) -> Result<Value> {
+    pub(super) async fn handle(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::Ls => {
                 self.look().await?;

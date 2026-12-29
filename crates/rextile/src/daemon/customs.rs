@@ -16,6 +16,9 @@ use rextile_pane::ipc::RunAction;
 
 /// How long a host may take to list its actions.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// What an action is told it was run from. Many queue what the client is to do only for this or a
+/// key, and call `client.perform` otherwise.
+const ORIGIN: &str = "palette";
 
 impl Daemon {
     /// Asks every host for its actions, apart from the daemon. One that doesn't answer in time is
@@ -39,10 +42,11 @@ impl Daemon {
     }
 
     /// Runs an action on the focused pane, if its server has that, apart from the daemon.
+    /// Gives the host's key and its answer.
     pub(super) async fn running(
         &self,
         RunAction { name, host }: RunAction,
-    ) -> Result<impl Future<Output = Result<Value>> + 'static> {
+    ) -> Result<impl Future<Output = Result<(String, Value)>> + 'static> {
         let host = match &host {
             None => LOCAL,
             Some(label) => {
@@ -53,14 +57,15 @@ impl Daemon {
         let away = || format!("{} is away", self.name(host));
         let control = self.rex(host).with_context(away)?.clone();
 
-        let mut args = json!({"action": name});
+        let mut args = json!({"action": name, "origin": ORIGIN});
         // Without one, it runs on nothing in particular.
         let focused = self.focused_block().await.ok();
         if let Some((session, block)) = focused.filter(|(s, _)| self.host_of(s) == host) {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);
         }
-        Ok(async move { control.call("client.action", args).await })
+        let host = host.to_string();
+        Ok(async move { Ok((host, control.call("client.action", args).await?)) })
     }
 }
 

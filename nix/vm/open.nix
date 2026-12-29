@@ -40,6 +40,32 @@ let
         }
       end,
     }
+    local function session(label)
+      return rex.session.create {
+        label = label,
+        initial_windows = {
+          { layout = rex.layout.block { flavor = "com.superlogical.terminal.shell" } },
+        },
+      }
+    end
+    rex.action {
+      name = "project", title = "Open project",
+      run = function(ctx)
+        if ctx.origin ~= "palette" then error("run from " .. ctx.origin) end
+        local label = rex.ui.pick { title = "Project", items = { { id = "picked", title = "picked" } } }
+        rex.client.queue("session.select", { session_id = session(label).session_id })
+      end,
+    }
+    rex.action {
+      name = "perform", title = "Show at once",
+      run = function()
+        local made = session("performed")
+        local done, err = rex.client.perform {
+          action = "session.select", args = { session_id = made.session_id },
+        }
+        if not done then error(err) end
+      end,
+    }
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -180,6 +206,27 @@ pkgs.testers.runNixOSTest {
             leave()
             code, said = ended(name)
             assert code == "1" and "got nil, cancelled" in said, (code, said)
+
+    def on_screen(label):
+        """Whether the session's pane has the focus, in its tab."""
+        session = listed(label)
+        if session is None:
+            return False
+        active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
+        block = session["windows"][0]["blocks"][0]["block_id"]
+        return active.get("class") == block_class(block)
+
+    with subtest("an action shows the session it makes"):
+        start("project", "rextile run project")
+        asked("prompt-project")
+        machine.send_key("ret")
+        assert ended("project") == ("0", ""), ended("project")
+        wait_for(lambda: on_screen("picked"), "the session picked", 60)
+        time.sleep(SLOW)  # The prompt's window has closed by now.
+        assert on_screen("picked")
+
+        rextile("run perform")
+        wait_for(lambda: on_screen("performed"), "the session performed", 60)
 
     with subtest("a question asked from a floating pane stays in front of the floating panes"):
         PROMPT = "dev.rextile.prompt"

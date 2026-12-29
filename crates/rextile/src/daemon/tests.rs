@@ -726,6 +726,125 @@ async fn a_running_action_holds_up_no_other_command() {
     assert!(missing.contains("not_found"), "{missing}");
 }
 
+const NEW: &str = "session:00000000-0000-0000-0000-0000000000f0";
+const NEW_TAB: &str = "window:00000000-0000-0000-0000-0000000000f1";
+const LATER_TAB: &str = "window:00000000-0000-0000-0000-0000000000f2";
+
+/// A session no event told of, with two tabs.
+fn unheard(method: &str, payload: &Value) -> Answer {
+    if method != "session.view" || payload["session_id"] != NEW {
+        return one_session(method, payload);
+    }
+    let mut both = view(NEW, NEW_TAB, &["block:new"]);
+    let later = view(NEW, LATER_TAB, &["block:later"])["windows"][0].take();
+    both["windows"].as_array_mut().unwrap().push(later);
+    Answer::Ok(both)
+}
+
+/// A Rex whose action queues what its name says, in JSON.
+fn queueing(method: &str, payload: &Value) -> Answer {
+    if method != "client.action" {
+        return unheard(method, payload);
+    }
+    assert_eq!(payload["origin"], "palette");
+    let queued: Value = serde_json::from_str(payload["action"].as_str().unwrap()).unwrap();
+    Answer::Ok(json!({"client_actions": queued}))
+}
+
+async fn run_queueing(queued: Value, host: Option<&str>) -> anyhow::Result<Value> {
+    send(&Request::Run(RunAction {
+        name: queued.to_string(),
+        host: host.map(String::from),
+    }))
+    .await
+}
+
+fn select(args: Value) -> Value {
+    json!({"action": "session.select", "args": args})
+}
+
+#[tokio::test]
+async fn an_action_shows_the_session_it_queued() {
+    let rig = Rig::start("queue-select", queueing).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+
+    let queued = json!([
+        {"action": "client.sidebar.toggle"},
+        select(json!({"session_id": NEW})),
+    ]);
+    run_queueing(queued, None).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
+
+    let queued = json!([select(json!({"session_id": NEW, "window_id": LATER_TAB}))]);
+    run_queueing(queued, None).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, LATER_TAB)));
+}
+
+/// What comes after it may count on it.
+#[tokio::test]
+async fn a_queued_action_that_fails_is_told_and_ends_the_queue() {
+    let rig = Rig::start("queue-fails", queueing).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+
+    let queued = json!([
+        select(json!({"session_id": NEW, "window_id": TAB})),
+        select(json!({"session_id": SESSION})),
+    ]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains(TAB), "{told}");
+    assert_eq!(rig.wm.shown(), None);
+}
+
+#[tokio::test]
+async fn an_action_on_a_host_shows_its_sessions() {
+    let attic = fake_rex(&scratch("queue-attic"), |method, payload| match method {
+        "session.attach_all" => Answer::Ok(json!({"sessions": []})),
+        _ => queueing(method, payload),
+    });
+    let rig = Rig::start("queue-host", move |method, payload| match method {
+        "hosts.list" => Answer::Ok(json!({"hosts": [
+            {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+        ]})),
+        "session.view" if payload["session_id"] == NEW => Answer::Refuse("session_not_found"),
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| {
+        let listing: Value = serde_json::from_str(listing).unwrap();
+        listing["hosts"][0] == json!({"label": "attic", "connected": true})
+    })
+    .await;
+
+    let queued = json!([select(json!({"session_id": NEW}))]);
+    run_queueing(queued, Some("attic")).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
+}
+
+/// Rex asks the client that ran the action, not the pane that owns its block.
+#[tokio::test]
+async fn another_client_has_the_daemon_show_a_session() {
+    let asks = |call: &str, action: &str| {
+        json!({"type": "client_perform_requested", "payload": {
+            "call_id": call, "action": action, "args": {"session_id": NEW}, "block_id": BLOCK,
+        }})
+    };
+    let events = vec![asks("2", "session.select"), asks("3", "pane.close")];
+    let (handler, replies) = asking(branch(), events);
+    let rig = Rig::start("perform-select", move |method, payload| match method {
+        "session.view" => unheard(method, payload),
+        "block.close" => panic!("Rex would hold it until the action ends"),
+        _ => handler(method, payload),
+    })
+    .await;
+
+    eventually("the replies", || replies.lock().unwrap().len() == 2).await;
+    let mut replies = replies.lock().unwrap().clone();
+    replies.sort_by_key(|reply| reply["call_id"].to_string());
+    assert_eq!(replies[0], json!({"call_id": "2", "result": null}));
+    assert_eq!(replies[1]["error"]["code"], "refused");
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
+}
+
 /// A list of hosts that names the configured server has the daemon connect to it twice.
 #[tokio::test]
 async fn the_configured_server_asks_once() {
