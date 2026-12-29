@@ -3,13 +3,24 @@
 ## DUX shell
 
 `share/rextile/dms` in the package is a [DUX shell](https://github.com/duxlabs-dev/dux-shell)
-(2.1, formerly DankMaterialShell) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
-working (`●`) or finished unseen (`✓`), and of minimized panes (`▁`). Its popout lists every session,
-those that need you first; click a row to show it, right-click to rename or close it, open a tab, or
-open a port its programs listen on here (forwarded first from another host). Minimized panes are
-listed under their tab; click one to bring it back. Right-click a server's name to make a session on
-it. Below the sessions it lists the daemon's forwards, to open or stop, and the hosts, to add or
-remove. With its home-manager module:
+(2.1, formerly DankMaterialShell) bar widget. It shows the current tab, and these icons with
+a count, each hidden while its count is zero:
+
+| Icon | Counts |
+| --- | --- |
+| `!` | Tabs that need you |
+| `×` | Tabs that failed |
+| `●` | Tabs that are working |
+| `✓` | Tabs that finished, but you haven't looked at yet |
+| `▁` | Minimized panes |
+
+Its popout lists every session, those that need you first; click a row to show it, right-click to
+rename or close it, open a tab, or open a port its programs listen on here (forwarded first from
+another host). Minimized panes are listed under their tab; click one to bring it back. Right-click a
+server's name to make a session on it. Below the sessions it lists the daemon's forwards, to open or
+stop, and the hosts, to add or remove.
+
+With its home-manager module:
 
 ```nix
 programs.dank-material-shell = {
