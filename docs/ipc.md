@@ -36,14 +36,17 @@ another at each change.
 }
 ```
 
+Its types, in TypeScript's notation:
+
+```ts
+{{#include types/state.ts}}
+```
+
 - `version` changes when a field goes away or changes meaning, but not when one is added.
 - `overview` is what to draw:
   - `rows` lists every session in order, each followed by its tabs. A `kind: "host"` header row
     per server groups them, also over no sessions. Its `host` is null for the configured server.
     A tab's minimized panes follow it, as `kind: "minimized"`.
-  - `notice.level` is one of `needs_user`, `error`, `working`, `done` or `quiet`.
-  - `app` and `message` are what the tab's most urgent program reports.
-  - `focused` is the session of the current tab, else of the last shown one, else the first.
 - `target` is what `rextile show`, `hide` and `toggle` take. A minimized pane's is for `show` only,
   which brings it back.
 - `sessions` holds every session's tabs and blocks in detail. Its fields can change between
@@ -71,6 +74,10 @@ another at each change.
 }
 ```
 
+```ts
+{{#include types/actions.ts}}
+```
+
 - To run an action, run `rextile` with its `command`. For `input`:
   - `none`: nothing to ask.
   - `text`: ask for a line, starting from `initial`, and pass it as one more argument. Don't run
@@ -86,7 +93,6 @@ another at each change.
   none while a pane has the focus. The command names the window, so list the actions again each time
   a menu opens.
 - `run` is an action from Rex's config, with its own title as `label`.
-- `icon` is a Material Symbols name.
 - A list of every action, such as a launcher, shows only those with `listed`: what changes a
   session or its tabs, only for the `focused` session. A menu on one row shows all of its own.
 - Listing actions asks every pane which ports it listens on, so the answer can take up to
@@ -102,9 +108,12 @@ another at each change.
  "app": "claude-code", "message": "Allow Bash: cargo test?"}
 ```
 
-- The events are `session_created`, `session_closed`, `tab_created`, `tab_closed`,
-  `tab_shown`, `notice`, `host_connected` and `host_disconnected`. The two `host_` events
-  carry only `host`, which is `null` for the configured server.
+```ts
+{{#include types/events.ts}}
+```
+
+- `Level` is the one under [State](#state).
+- The `host` of the two `host_` events is `null` for the configured server.
 - A `notice` event comes when a tab's level changes, such as from `working` to `needs_user`.
 - What a host has when the daemon first reads it isn't reported, nor is that it connected, so
   starting the daemon doesn't report every existing session as new.

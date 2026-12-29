@@ -11,6 +11,7 @@ const AWAY: &str = "away";
 
 /// Something to do, ready to run as `rextile <command>`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Action {
     /// What it does, the same for every target: such as `rename`.
     pub id: String,
@@ -56,6 +57,7 @@ enum Focus {
 
 /// What to ask for before running it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Input {
     None,

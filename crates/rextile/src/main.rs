@@ -1,6 +1,8 @@
 mod actions;
 mod config;
 mod daemon;
+#[cfg(test)]
+mod docs;
 mod events;
 mod listing;
 mod menu;
