@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::model::{Area, Tree, block_class};
-use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm, Zoom};
+use crate::wm::{Binds, Event, Events, Manner, Placed, Rearranged, Wm, Zoom};
 
 /// Where a floating window ends up once it goes to another workspace.
 const ASTRAY: [f64; 4] = [0.9, 0.9, 1.0, 1.0];
@@ -87,6 +87,7 @@ struct State {
     /// How many tabs were left.
     forgotten: usize,
     rearranged: Vec<Rearranged>,
+    binds: Binds,
     listeners: Vec<UnboundedSender<Event>>,
 }
 
@@ -310,6 +311,17 @@ impl FakeWm {
     /// Send an event to who listens.
     pub fn tell(&self, event: Event) {
         self.state().tell(event);
+    }
+
+    /// Turn the binds on or off, as the user or another daemon does.
+    pub fn turn_binds(&self, binds: Binds) {
+        let mut state = self.state();
+        state.binds = binds;
+        state.tell(Event::Other);
+    }
+
+    pub fn has_binds(&self) -> bool {
+        self.state().binds == Binds::On
     }
 
     /// The user lays a tab out anew, and only a binding's event hints at it.
@@ -688,6 +700,15 @@ impl Wm for FakeWm {
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
         Ok(self.state().shown.iter().cloned().collect())
+    }
+
+    async fn binds(&self) -> Result<Binds> {
+        Ok(self.state().binds)
+    }
+
+    async fn set_binds(&self, binds: Binds) -> Result<()> {
+        self.turn_binds(binds);
+        Ok(())
     }
 
     async fn events(&self) -> Result<Box<dyn Events>> {

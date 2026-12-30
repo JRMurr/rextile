@@ -5,3 +5,7 @@ hl.config({
     animations = { enabled = false },
     misc = { disable_hyprland_logo = true },
 })
+
+-- For Rex's own keys, and one that Rex binds too.
+hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("rextile rex-key"))
+hl.bind("SUPER + T", hl.dsp.exec_cmd("echo x >> /tmp/wm-key"))

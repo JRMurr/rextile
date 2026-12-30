@@ -1,18 +1,29 @@
-//! What a pane's window is asked to do from outside it: the operations of its copy mode.
+//! What a pane's window is asked to do from outside it.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rextile_vt::copying::Operation;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::sleep;
 
 use crate::ipc::{self, Request};
+use crate::leader::Binding;
 
 /// Between tries while the daemon is away.
 const RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Task {
+    /// For its copy mode.
+    Copying(Operation),
+    /// Take the next keys for these.
+    Lead { bindings: Vec<Binding> },
+}
 
 /// The operation that a Rex action does, by its name without `pane.` or `pane.copy_mode.`.
 pub fn operation(name: &str, args: &Value) -> Result<Operation> {
@@ -38,7 +49,7 @@ impl Asked {
         }
     }
 
-    pub async fn next(&mut self) -> Operation {
+    pub async fn next(&mut self) -> Task {
         loop {
             let Some((lines, _)) = &mut self.open else {
                 self.open = ipc::open(&self.request).await.ok();
@@ -53,9 +64,9 @@ impl Asked {
                 continue;
             };
             match serde_json::from_str(&line) {
-                Ok(operation) => return operation,
+                Ok(task) => return task,
                 // Of another version.
-                Err(err) => eprintln!("rextile: an operation: {err}"),
+                Err(err) => eprintln!("rextile: a task: {err}"),
             }
         }
     }
@@ -66,6 +77,23 @@ mod tests {
     use rextile_vt::copying::{Direction, Find, Kind, Move, To};
 
     use super::*;
+
+    #[test]
+    fn tasks_are_told_apart() {
+        let binding = Binding {
+            keys: vec!["ctrl+b".into(), "u".into()],
+            action: "hello".into(),
+            args: Value::Null,
+            mode: None,
+        };
+        let lead = Task::Lead {
+            bindings: vec![binding],
+        };
+        for task in [Task::Copying(Operation::Enter), lead] {
+            let line = serde_json::to_string(&task).unwrap();
+            assert_eq!(serde_json::from_str::<Task>(&line).unwrap(), task);
+        }
+    }
 
     #[test]
     fn rex_actions_are_operations() {

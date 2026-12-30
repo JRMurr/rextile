@@ -13,6 +13,7 @@ mod hosts;
 mod kind;
 mod last;
 mod launch;
+mod leader;
 mod notify;
 mod open;
 mod operate;
@@ -51,6 +52,7 @@ use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
 use launch::kill_terminal;
+use leader::Leader;
 use notify::Notifier;
 use operate::Operated;
 use plan::{Action, Known, Pane, World, adopted, plan};
@@ -98,6 +100,7 @@ struct Daemon {
     /// Where actions go once they ran, for what they queued.
     finished: mpsc::UnboundedSender<Finished>,
     operated: Operated,
+    leader: Leader,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
@@ -163,6 +166,7 @@ async fn run_in(
     } = around;
     let mut wm_events = wm.events().await?;
     let (finished, mut runs) = mpsc::unbounded_channel();
+    let (led, mut leads) = mpsc::unbounded_channel();
     let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
 
     let mut daemon = Daemon {
@@ -182,6 +186,7 @@ async fn run_in(
         prompts: Prompts::default(),
         finished,
         operated: Operated::default(),
+        leader: Leader::new(led),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
         told: None,
@@ -196,6 +201,7 @@ async fn run_in(
         notifier,
         held: None,
     };
+    daemon.check_binds().await;
     daemon.install().await?;
     daemon.publish();
 
@@ -208,6 +214,7 @@ async fn run_in(
             }
             event = wm_events.next() => {
                 let event = event?.context("lost the window manager")?;
+                daemon.check_binds().await;
                 logged(daemon.wm_event(event).await);
             }
             accepted = listener.accept() => {
@@ -217,11 +224,13 @@ async fn run_in(
                 }
             }
             Some(finished) = runs.recv() => daemon.finish(finished).await,
+            Some(led) = leads.recv() => daemon.led(led).await,
             Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
             Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
+                daemon.check_binds().await;
                 daemon.decline_late();
                 let expired = daemon.expire();
                 if expired || daemon.closing.late(Instant::now()) {
@@ -857,6 +866,9 @@ fn logged(handled: Result<()>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod leader_tests;
 
 #[cfg(test)]
 mod model_tests;

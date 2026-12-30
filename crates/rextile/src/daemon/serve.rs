@@ -12,7 +12,6 @@ use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
-use super::client_actions::Finished;
 use super::operate;
 use crate::actions;
 use crate::listing::SessionEntry;
@@ -141,21 +140,20 @@ impl Daemon {
                 }
                 None => Err(anyhow!("no question {key}")),
             },
-            // An action can wait on the user.
             Ok(Request::Run(run)) => {
                 let running = self.running(run).await;
-                let finished = self.finished.clone();
+                self.finish_later(write, async move { running?.await });
+                return Ok(());
+            }
+            Ok(Request::RexKey) => {
+                let leading = self.leading().await;
                 tokio::spawn(async move {
-                    let ran = match async { running?.await }.await {
-                        Ok(ran) => ran,
-                        Err(err) => return answer(&mut write, Err(err)).await,
-                    };
-                    // The daemon performs what it queued, and answers.
-                    let _ = finished.send(Finished { ran, client: write });
-                    Ok(())
+                    let led = async { leading?.await }.await;
+                    answer(&mut write, led.map(|()| Value::Null)).await
                 });
                 return Ok(());
             }
+            Ok(Request::Wait(block)) => return self.wait(block, lines, write).await,
             // Asking every pane for its ports takes a while too.
             Ok(Request::Ports) => {
                 let ports = self.ports();
@@ -219,6 +217,8 @@ impl Daemon {
             Request::Open(_)
             | Request::Prompt(_)
             | Request::Run(_)
+            | Request::RexKey
+            | Request::Wait(_)
             | Request::Ports
             | Request::Actions => {
                 unreachable!("serve does these apart")

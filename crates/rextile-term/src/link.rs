@@ -19,7 +19,8 @@ use rextile_pane::{
     call::Call,
     drag::{Files, News, Offer, Part, Place, Role as Drags, part},
     ipc::{self, Open, Request},
-    operate,
+    leader::{self, Binding, Chosen},
+    operate::{Asked as Tasks, Task},
     session::{Change, arrival, change, labels},
 };
 use rextile_vt::{
@@ -64,6 +65,10 @@ pub enum Update {
     Failed(String),
     /// For the window's copy mode.
     Operate(Operation),
+    /// Take the next keys for these.
+    Lead(Vec<Binding>),
+    /// The daemon no longer waits for them.
+    Led,
     /// The block is gone; nothing follows.
     Closed,
 }
@@ -99,6 +104,8 @@ pub enum Input {
     },
     /// A link the user clicked.
     Open(String),
+    /// Have the window manager's binds off until the user chose what to run.
+    Lead(oneshot::Receiver<Chosen>),
     /// Own the block, at the window's size and in its colors.
     Claim,
 }
@@ -141,7 +148,7 @@ pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
     };
     tokio::spawn(asker.answer(asked));
     tokio::spawn(tell_resizes(looks.size.clone()));
-    tokio::spawn(take_operations(
+    tokio::spawn(take_tasks(
         block.id.clone(),
         updates.downgrade(),
         looks.size.clone(),
@@ -224,6 +231,10 @@ impl Asker {
                     let _ = claim(&control, &block, &self.looks).await;
                 }
                 (Input::Typed(_) | Input::Claim | Input::Grab { .. }, None) => {}
+                (Input::Lead(chosen), _) => {
+                    let asker = self.clone();
+                    tokio::spawn(async move { asker.lead(chosen).await });
+                }
                 (Input::Open(url), _) => {
                     let asker = self.clone();
                     tokio::spawn(async move { asker.open(url).await });
@@ -374,6 +385,15 @@ impl Asker {
         }
     }
 
+    async fn lead(&self, chosen: oneshot::Receiver<Chosen>) {
+        let block = self.block.borrow().id.clone();
+        let done = leader::wait(block, chosen).await;
+        self.tell(Update::Led).await;
+        if let Err(err) = done {
+            self.tell(Update::Failed(format!("{err:#}"))).await;
+        }
+    }
+
     async fn conclude(&self, done: Result<Update>) {
         self.tell(done.unwrap_or_else(|err| Update::Failed(format!("{err:#}"))))
             .await;
@@ -428,18 +448,21 @@ async fn tell_resizes(mut size: watch::Receiver<Cells>) {
 }
 
 /// Pass on what the daemon asks of the window, until that is gone.
-async fn take_operations(
+async fn take_tasks(
     block: String,
     updates: mpsc::WeakSender<Update>,
     mut size: watch::Receiver<Cells>,
 ) {
-    let mut asked = operate::Asked::of(block);
+    let mut asked = Tasks::of(block);
     let pass = async {
         loop {
-            let operation = asked.next().await;
+            let update = match asked.next().await {
+                Task::Copying(operation) => Update::Operate(operation),
+                Task::Lead { bindings } => Update::Lead(bindings),
+            };
             if let Some(updates) = updates.upgrade() {
                 // Fails once the window is gone.
-                let _ = updates.send(Update::Operate(operation)).await;
+                let _ = updates.send(update).await;
             }
         }
     };

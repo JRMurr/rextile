@@ -23,6 +23,7 @@ hl.bind("SUPER + Z", rex.either(rex.zoom(), hl.dsp.window.fullscreen({ mode = "m
 hl.bind("SUPER + M", rex.minimize())
 hl.bind("SUPER + SHIFT + M", rex.restore())
 hl.bind("SUPER + SHIFT + C", rex.copy_mode())
+hl.bind("SUPER + SPACE", rex.rex_key())
 hl.bind("SUPER + R", hl.dsp.exec_cmd("rextile menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("rextile toggle"))
 
@@ -54,6 +55,27 @@ bindsym $mod+f exec rex-or float -- floating toggle
 bindsym $mod+m exec rextile minimize
 bindsym $mod+Shift+m exec rextile restore
 bindsym $mod+Shift+c exec rex-or copy-mode -- reload
+bindsym $mod+space exec rextile rex-key
 bindsym $mod+r exec rextile menu
 bindsym $mod+grave exec rextile toggle
 ```
+
+## Rex's own keys
+
+Keys bound with [`rex.bind`](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts) in the
+configured server's Rex config work in rextile-term, after a leader key: the one bound to
+`rextile rex-key`. The pane then shows `Rex key`, and the next key, or sequence such as `ctrl+b>u`,
+runs what Rex has for it, once. Your window manager's binds are off meanwhile. Escape, or a key Rex
+doesn't bind, cancels, and so does focusing another window.
+
+For a key that works without a leader, bind `rextile run <action>` in your window manager:
+
+```lua
+hl.bind("SUPER + G", hl.dsp.exec_cmd("rextile run checkout"))
+```
+
+Physical keys, such as `cmd+[KeyD]`, are taken as on a US layout.
+
+Not supported: `rex.mode` binds, Escape in a binding, client actions other than
+[these](usage.md#custom-actions), and in panes of [other hosts](hosts.md), keys bound to a Lua
+function.

@@ -58,6 +58,14 @@ def launch(command):
     sway(f"exec {command}")
 
 
+def binds_are_on():
+    return asked("get_binding_state")["name"] == "default"
+
+
+def reload():
+    sway("reload")
+
+
 def add_output():
     sway("create_output")
 

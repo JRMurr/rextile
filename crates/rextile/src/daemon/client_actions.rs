@@ -10,7 +10,7 @@ use super::Daemon;
 use super::serve::answer;
 use rex_client::control::unless_lost;
 use rextile_pane::ipc::{Request, Side};
-use rextile_pane::operate::operation;
+use rextile_pane::operate::{Task, operation};
 use rextile_vt::copying::Operation;
 
 /// What the names of copy mode's actions start with.
@@ -34,7 +34,7 @@ pub struct Finished {
 
 /// What a client action does here.
 #[derive(Debug, PartialEq)]
-enum Deed {
+pub(super) enum Deed {
     Select(Select),
     /// Something to the pane that the action ran on.
     Pane(PaneDeed),
@@ -43,7 +43,7 @@ enum Deed {
 }
 
 #[derive(Debug, PartialEq)]
-enum PaneDeed {
+pub(super) enum PaneDeed {
     Split(Side),
     Close,
     Zoom,
@@ -54,7 +54,7 @@ enum PaneDeed {
 
 /// Show a session's tab: its active one, unless one is named.
 #[derive(Debug, Deserialize, PartialEq)]
-struct Select {
+pub(super) struct Select {
     session_id: String,
     window_id: Option<String>,
 }
@@ -67,7 +67,7 @@ struct Split {
 impl Deed {
     /// What the client action `name` does, with its arguments as Rex documents them. `None` if
     /// rextile doesn't have it.
-    fn of(name: &str, args: &Value) -> Result<Option<Self>> {
+    pub(super) fn of(name: &str, args: &Value) -> Result<Option<Self>> {
         let pane = match name {
             "session.select" => return Ok(Some(Self::Select(read(name, args)?))),
             "session.undo_close" => return Ok(Some(Self::Command(Request::UndoClose))),
@@ -104,6 +104,22 @@ fn side(direction: &str) -> Result<Side> {
 }
 
 impl Daemon {
+    /// Perform what an action queued once it ran, and answer who ran it. The daemon goes on
+    /// meanwhile: an action can wait on the user.
+    pub(super) fn finish_later(
+        &self,
+        mut client: OwnedWriteHalf,
+        running: impl Future<Output = Result<Ran>> + Send + 'static,
+    ) {
+        let finished = self.finished.clone();
+        tokio::spawn(async move {
+            match running.await {
+                Ok(ran) => drop(finished.send(Finished { ran, client })),
+                Err(err) => drop(answer(&mut client, Err(err)).await),
+            }
+        });
+    }
+
     /// Perform what an action queued, then answer who ran it.
     pub(super) async fn finish(&mut self, finished: Finished) {
         let Finished { ran, mut client } = finished;
@@ -128,18 +144,27 @@ impl Daemon {
 
         let queued = Reply::deserialize(&ran.reply)?.client_actions;
         for Queued { action, args } in queued.unwrap_or_default() {
-            match Deed::of(&action, &args)? {
-                Some(Deed::Select(select)) => self.select(&ran.host, select).await?,
-                Some(Deed::Pane(deed)) => {
-                    let pane = ran.pane.as_ref();
-                    let pane = pane.with_context(|| format!("{action}: it ran on no pane"))?;
-                    self.act_on(pane, deed).await?;
-                }
-                Some(Deed::Command(request)) => drop(self.handle(request).await?),
-                None => eprintln!("rextile: an action queued {action}, which rextile doesn't have"),
-            }
+            let Some(deed) = Deed::of(&action, &args)? else {
+                eprintln!("rextile: an action queued {action}, which rextile doesn't have");
+                continue;
+            };
+            let done = self.do_deed(deed, &ran.host, ran.pane.as_ref()).await;
+            done.with_context(|| action)?;
         }
         Ok(())
+    }
+
+    pub(super) async fn do_deed(
+        &mut self,
+        deed: Deed,
+        host: &str,
+        pane: Option<&(String, String)>,
+    ) -> Result<()> {
+        match deed {
+            Deed::Select(select) => self.select(host, select).await,
+            Deed::Pane(deed) => self.act_on(pane.context("it ran on no pane")?, deed).await,
+            Deed::Command(request) => self.handle(request).await.map(drop),
+        }
     }
 
     /// Perform what a client asks for with `client.perform`.
@@ -172,7 +197,10 @@ impl Daemon {
             PaneDeed::Close => self.close(pane).await,
             PaneDeed::Zoom => self.toggle_zoom(pane).await,
             PaneDeed::Float => self.toggle_float(pane).await,
-            PaneDeed::Copying(step) => self.operated.send(block, step).map(|()| Value::Null),
+            PaneDeed::Copying(step) => {
+                let sent = self.operated.send(block, Task::Copying(step));
+                sent.map(|()| Value::Null)
+            }
         };
         done.map(drop)
     }

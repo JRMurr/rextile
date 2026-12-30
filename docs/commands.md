@@ -25,6 +25,7 @@
 | `rextile minimize` | Hides the focused floating pane; its program runs on |
 | `rextile restore` | Brings back the pane minimized last in the focused tab, or in the one shown last |
 | `rextile copy-mode` | Selects and copies text in the focused pane by keyboard; in [rextile-term](term.md#copy-mode) only |
+| `rextile rex-key` | Has the next keys do what Rex's config binds them to with `rex.bind`, in the focused pane; in rextile-term only, see [Rex's own keys](keys.md#rexs-own-keys) |
 | `rextile run <action> [--host H]` | Runs an action that Rex's config defines with `rex.action`, on the focused pane if there is one |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 | `rextile ports [--json]` | Lists the ports that panes' programs listen on |

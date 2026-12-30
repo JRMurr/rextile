@@ -113,7 +113,7 @@ impl Local {
                     let _ = updates.send(refused).await;
                     continue;
                 }
-                Input::Grab { .. } | Input::Open(_) | Input::Claim => continue,
+                Input::Grab { .. } | Input::Lead(_) | Input::Open(_) | Input::Claim => continue,
             };
             if self.keys.write_all(&sent).await.is_err() {
                 return;

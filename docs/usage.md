@@ -44,5 +44,5 @@ An action can have rextile do these with `rex.client.queue`, and `session.select
 
 The action's pane is the one that had the focus when the action started.
 
-rextile doesn't run keys bound with `rex.bind`. Bind `rextile run <action>` in your window manager
-instead.
+To run one by key, bind `rextile run <action>` in your window manager. Keys bound with `rex.bind`
+work too, but only [after a leader key](keys.md#rexs-own-keys), in rextile-term.

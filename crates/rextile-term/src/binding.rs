@@ -25,7 +25,7 @@ pub enum Does {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Trigger {
+pub struct Trigger {
     held: Modifiers,
     key: String,
 }
@@ -68,8 +68,7 @@ impl Bindings {
 
     /// `None` if the key is the program's.
     pub fn find(&self, key: &Keystroke) -> Option<Does> {
-        let pressed = |trigger: &Trigger| trigger.held == key.modifiers && trigger.key == key.key;
-        let set = self.set.iter().rfind(|(trigger, _)| pressed(trigger));
+        let set = self.set.iter().rfind(|(trigger, _)| trigger.is(key));
         match set {
             Some((_, does)) => does.clone(),
             None if self.usual == Usual::Kept => shortcut(key).map(Does::Act),
@@ -94,39 +93,49 @@ fn parse(binding: &str) -> Result<(Trigger, Option<Does>)> {
 
 impl Trigger {
     fn parse(trigger: &str) -> Result<Self> {
-        // The key can be `+` itself.
-        let (held, key) = match trigger.strip_suffix("++") {
-            Some(held) => (Some(held), "+"),
-            None if trigger == "+" => (None, trigger),
-            None => trigger
-                .rsplit_once('+')
-                .map_or((None, trigger), |(held, key)| (Some(held), key)),
-        };
+        let (held, key) = split(trigger)?;
+        Ok(Self::new(held, name(key)?))
+    }
 
-        let mut modifiers = Modifiers::default();
-        for held in held.iter().flat_map(|held| held.split('+')) {
-            *match held {
-                "shift" => &mut modifiers.shift,
-                "ctrl" | "control" => &mut modifiers.control,
-                "alt" | "opt" | "option" => &mut modifiers.alt,
-                "super" | "cmd" | "command" => &mut modifiers.platform,
-                _ => bail!("{held:?} is no modifier known here"),
-            } = true;
-        }
-
-        let mut key = name(key)?;
-        if modifiers.shift && is_symbol(&key) {
+    /// `key` is gpui's name for what it types without Shift.
+    pub fn new(mut held: Modifiers, mut key: String) -> Self {
+        if held.shift && is_symbol(&key) {
             let typed = SHIFTED.iter().find(|pair| pair.starts_with(&key));
             if let Some(typed) = typed {
                 key = typed[key.len()..].into();
             }
-            modifiers.shift = false;
+            held.shift = false;
         }
-        Ok(Self {
-            held: modifiers,
-            key,
-        })
+        Self { held, key }
     }
+
+    pub fn is(&self, key: &Keystroke) -> bool {
+        self.held == key.modifiers && self.key == key.key
+    }
+}
+
+/// What is held, and the key as written.
+pub fn split(trigger: &str) -> Result<(Modifiers, &str)> {
+    // The key can be `+` itself.
+    let (held, key) = match trigger.strip_suffix("++") {
+        Some(held) => (Some(held), "+"),
+        None if trigger == "+" => (None, trigger),
+        None => trigger
+            .rsplit_once('+')
+            .map_or((None, trigger), |(held, key)| (Some(held), key)),
+    };
+
+    let mut modifiers = Modifiers::default();
+    for held in held.iter().flat_map(|held| held.split('+')) {
+        *match held {
+            "shift" => &mut modifiers.shift,
+            "ctrl" | "control" => &mut modifiers.control,
+            "alt" | "opt" | "option" => &mut modifiers.alt,
+            "super" | "cmd" | "command" => &mut modifiers.platform,
+            _ => bail!("{held:?} is no modifier known here"),
+        } = true;
+    }
+    Ok((modifiers, key))
 }
 
 fn is_symbol(key: &str) -> bool {
@@ -135,7 +144,7 @@ fn is_symbol(key: &str) -> bool {
 
 /// gpui's name for a key that Ghostty calls `key`: a character, or as the W3C does, in snake case
 /// or not.
-fn name(key: &str) -> Result<String> {
+pub fn name(key: &str) -> Result<String> {
     if key.chars().count() == 1 {
         return Ok(key.to_lowercase());
     }

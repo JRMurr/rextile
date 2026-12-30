@@ -39,6 +39,15 @@ pub enum Manner {
     Floating,
 }
 
+/// The user's own key bindings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Binds {
+    #[default]
+    On,
+    /// Every key goes to the focused window, but for Escape, which turns them on.
+    Off,
+}
+
 /// Whether a window fills its tab, over the tab's layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -190,6 +199,11 @@ pub trait Wm: Send + Sync {
 
     /// The tabs shown on any monitor.
     async fn shown_tabs(&self) -> Result<BTreeSet<String>>;
+
+    async fn binds(&self) -> Result<Binds>;
+
+    /// Turn the user's key bindings on or off. An event follows, whoever does it.
+    async fn set_binds(&self, binds: Binds) -> Result<()>;
 
     async fn events(&self) -> Result<Box<dyn Events>>;
 }

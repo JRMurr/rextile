@@ -20,14 +20,17 @@ use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 
 use crate::model::{Area, Tree, is_workspace};
-use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, Zoom, answers, dial, newest};
+use crate::wm::{self, Binds, Event, Manner, Placed, Rearranged, Wm, Zoom, answers, dial, newest};
 use layout::{Held, Size};
 use wire::{Kind, Reader};
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
 const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
-const EVENTS: [&str; 3] = ["window", "workspace", "binding"];
+const EVENTS: [&str; 4] = ["window", "workspace", "binding", "mode"];
+/// The mode that is on while the user's binds are off.
+const NO_BINDS: &str = "rex-key";
+const USUAL_BINDS: &str = "default";
 
 /// The waits before each look at a floating window's size: a program can take a while to draw.
 const SIZE_CHECKS_MS: [u64; 5] = [50, 100, 200, 400, 800];
@@ -517,6 +520,28 @@ impl Wm for Sway {
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
         Ok(shown(self.workspaces().await?))
+    }
+
+    async fn binds(&self) -> Result<Binds> {
+        #[derive(Deserialize)]
+        struct State {
+            name: String,
+        }
+        let state: State = self.ask(Kind::GetBindingState, "").await?;
+        Ok(match state.name.as_str() {
+            NO_BINDS => Binds::Off,
+            _ => Binds::On,
+        })
+    }
+
+    async fn set_binds(&self, binds: Binds) -> Result<()> {
+        let usual = format!("mode {USUAL_BINDS}");
+        let commands = match binds {
+            Binds::On => usual,
+            // Made each time, as a reload drops it.
+            Binds::Off => format!("mode {NO_BINDS} bindsym Escape {usual}; mode {NO_BINDS}"),
+        };
+        self.run(&commands).await
     }
 
     async fn events(&self) -> Result<Box<dyn wm::Events>> {

@@ -17,7 +17,7 @@ use tokio::net::unix::OwnedReadHalf;
 
 use self::layout::Told;
 use crate::model::{Area, Tree};
-use crate::wm::{self, Event, Manner, Placed, Wm, Zoom, answers, dial, newest};
+use crate::wm::{self, Binds, Event, Manner, Placed, Wm, Zoom, answers, dial, newest};
 
 /// Holds a directory for each instance.
 const INSTANCES: &str = "hypr";
@@ -26,6 +26,9 @@ const EVENT_SOCKET: &str = ".socket2.sock";
 const OK: &str = "ok";
 const SPECIAL_PREFIX: &str = "special:";
 const EVENT_SEPARATOR: &str = ">>";
+/// The submap that is on while the user's binds are off.
+const NO_BINDS: &str = "rex-key";
+const USUAL_BINDS: &str = "reset";
 /// Tries per command-socket request.
 const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -250,6 +253,7 @@ impl Wm for Hypr {
         self.eval(&layout::install()?)
             .await
             .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
+        self.eval(&define_no_binds()).await?;
         eprintln!("rextile: loaded the Lua layout");
         Ok(())
     }
@@ -360,6 +364,22 @@ impl Wm for Hypr {
             .collect())
     }
 
+    async fn binds(&self) -> Result<Binds> {
+        let submap = self.request("submap").await?;
+        Ok(match submap.trim() {
+            NO_BINDS => Binds::Off,
+            _ => Binds::On,
+        })
+    }
+
+    async fn set_binds(&self, binds: Binds) -> Result<()> {
+        let submap = match binds {
+            Binds::On => USUAL_BINDS,
+            Binds::Off => NO_BINDS,
+        };
+        self.dispatch(&enter_submap(submap)).await
+    }
+
     async fn events(&self) -> Result<Box<dyn wm::Events>> {
         let path = self.dir.join(EVENT_SOCKET);
         let socket = dial(&path).await?;
@@ -457,6 +477,19 @@ fn special(name: &str) -> String {
 
 fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
+}
+
+fn enter_submap(name: &str) -> String {
+    format!("hl.dsp.submap({})", lua_string(name))
+}
+
+/// Lua that makes the submap of [`Binds::Off`], once per Lua state: again would bind its key twice.
+fn define_no_binds() -> String {
+    let (name, leave) = (lua_string(NO_BINDS), enter_submap(USUAL_BINDS));
+    format!(
+        "if not rextile.no_binds then rextile.no_binds = true \
+         hl.define_submap({name}, function() hl.bind(\"escape\", {leave}) end) end"
+    )
 }
 
 const FLOATS: &str = "float = true";
@@ -698,6 +731,7 @@ mod tests {
     #[test]
     fn other_lines_are_other() {
         assert_eq!(parse("workspace>>2"), Event::Other);
+        assert_eq!(parse("submap>>rex-key"), Event::Other);
         assert_eq!(parse("garbage"), Event::Other);
         assert_eq!(parse(""), Event::Other);
     }
