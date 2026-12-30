@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::listing::{Listing, MinimizedEntry, SessionEntry, TabEntry, unnamed};
-use rextile_pane::ipc::{ListedPort, Native};
+use rextile_ipc::{ListedPort, Native};
 
 /// Marks a host that can't be reached.
 const AWAY: &str = "away";

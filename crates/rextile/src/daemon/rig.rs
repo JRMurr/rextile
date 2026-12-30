@@ -16,7 +16,7 @@ use super::{
 };
 use crate::model::Programs;
 use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, moment, scratch, view};
-use rextile_pane::ipc::{Request, send};
+use rextile_ipc::{Request, send};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
@@ -126,7 +126,7 @@ impl Rig {
     pub async fn restart(&mut self) {
         self.daemon.abort();
         let _ = (&mut self.daemon).await;
-        std::fs::remove_file(rextile_pane::ipc::socket().unwrap()).unwrap();
+        std::fs::remove_file(rextile_ipc::socket().unwrap()).unwrap();
         (self.daemon, self.desk) = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
     }
 
@@ -159,7 +159,7 @@ fn run(
     dir: &Path,
 ) -> (JoinHandle<anyhow::Result<()>>, Desk) {
     let (notifier, desk) = Notifier::new();
-    let listener = UnixListener::bind(rextile_pane::ipc::socket().unwrap()).unwrap();
+    let listener = UnixListener::bind(rextile_ipc::socket().unwrap()).unwrap();
     let around = Around {
         wm: Arc::new(wm.clone()),
         last: Last::read(dir.join("last-tab")),

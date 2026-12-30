@@ -6,4 +6,5 @@ pub mod model;
 pub mod sway;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod title;
 pub mod wm;

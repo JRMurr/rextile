@@ -3,8 +3,8 @@
 
 use std::{io::Read, path::PathBuf};
 
+use crate::drag;
 use anyhow::Result;
-use rextile_pane::drag;
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
 
 const FILE_LIST: &str = "text/uri-list";

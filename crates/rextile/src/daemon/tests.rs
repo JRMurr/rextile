@@ -9,9 +9,9 @@ use crate::model::{
 use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, moment, scratch, view};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
-use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
-use rextile_pane::ipc::{Request, send};
-use rextile_vt::copying::{Move, Operation, To};
+use rextile_ipc::copying::{Move, Operation, To};
+use rextile_ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
+use rextile_ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -4754,8 +4754,7 @@ dependencies = [
  "percent-encoding",
  "rex-client",
  "rex-fake",
- "rextile-pane",
- "rextile-vt",
+ "rextile-ipc",
  "rextile-wm",
  "rustix",
  "schemars",
@@ -4766,6 +4765,21 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "ts-rs",
  "zbus 6.8.0",
+]
+
+[[package]]
+name = "rextile-ipc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hegeltest",
+ "rex-client",
+ "rex-fake",
+ "rextile-wm",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -4785,26 +4799,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rextile-pane"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "hegeltest",
- "percent-encoding",
- "rex-client",
- "rex-fake",
- "rextile-vt",
- "rextile-wm",
- "rustix",
- "serde",
- "serde_json",
- "tar",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "rextile-term"
 version = "0.1.0"
 dependencies = [
@@ -4814,16 +4808,19 @@ dependencies = [
  "gpui_platform",
  "hegeltest",
  "image",
+ "percent-encoding",
  "pty-process",
  "rex-client",
  "rex-fake",
- "rextile-pane",
+ "rextile-ipc",
  "rextile-vt",
  "rextile-wm",
  "rustix",
  "serde",
  "serde_json",
+ "tar",
  "tokio",
+ "uuid",
  "wl-clipboard-rs",
  "zed-font-kit",
 ]
@@ -4838,7 +4835,7 @@ dependencies = [
  "ghostty-vt-sys",
  "hegeltest",
  "png",
- "serde",
+ "rextile-ipc",
 ]
 
 [[package]]

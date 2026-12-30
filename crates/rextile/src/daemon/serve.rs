@@ -17,7 +17,7 @@ use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
 use rex_client::control::unless_lost;
-use rextile_pane::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
+use rextile_ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.

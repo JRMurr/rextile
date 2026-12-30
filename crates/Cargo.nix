@@ -130,8 +130,8 @@ let
       "rex-client" = "rex-client";
       "rex-fake" = "rex-fake";
       "rextile" = "rextile";
+      "rextile-ipc" = "rextile-ipc";
       "rextile-mount" = "rextile-mount";
-      "rextile-pane" = "rextile-pane";
       "rextile-term" = "rextile-term";
       "rextile-vt" = "rextile-vt";
       "rextile-wm" = "rextile-wm";
@@ -27727,8 +27727,7 @@ let
           "futures-util"
           "percent-encoding"
           "rex-client"
-          "rextile-pane"
-          "rextile-vt"
+          "rextile-ipc"
           "rextile-wm"
           {
             name = "rustix";
@@ -27785,6 +27784,52 @@ let
             features = [ "test-util" ];
           }
           "ts-rs"
+        ];
+
+      };
+      "rextile-ipc" = rec {
+        crateName = "rextile-ipc";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/rextile-ipc";
+        dependencies = [
+          "anyhow"
+          {
+            name = "clap";
+            packageId = "clap";
+            features = [
+              "derive"
+              "env"
+            ];
+          }
+          "rex-client"
+          "rextile-wm"
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          "serde_json"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [
+              "io-util"
+              "macros"
+              "net"
+              "rt"
+              "sync"
+              "time"
+            ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+          "rex-fake"
         ];
 
       };
@@ -27859,66 +27904,6 @@ let
         ];
 
       };
-      "rextile-pane" = rec {
-        crateName = "rextile-pane";
-        version = "0.1.0";
-        edition = "2024";
-        hasLib = true;
-        examples = [ ];
-        benches = [ ];
-        sourceRoots = [ "src/lib.rs" ];
-        localCrate = "/rextile-pane";
-        dependencies = [
-          "anyhow"
-          {
-            name = "clap";
-            packageId = "clap";
-            features = [
-              "derive"
-              "env"
-            ];
-          }
-          "percent-encoding"
-          "rex-client"
-          "rextile-vt"
-          "rextile-wm"
-          {
-            name = "rustix";
-            packageId = "rustix";
-            features = [ "process" ];
-          }
-          {
-            name = "serde";
-            packageId = "serde";
-            features = [ "derive" ];
-          }
-          "serde_json"
-          "tar"
-          {
-            name = "tokio";
-            packageId = "tokio";
-            features = [
-              "io-util"
-              "macros"
-              "net"
-              "process"
-              "rt"
-              "sync"
-              "time"
-            ];
-          }
-          {
-            name = "uuid";
-            packageId = "uuid";
-            features = [ "v4" ];
-          }
-        ];
-        devDependencies = [
-          "hegeltest"
-          "rex-fake"
-        ];
-
-      };
       "rextile-term" = rec {
         crateName = "rextile-term";
         version = "0.1.0";
@@ -27958,13 +27943,14 @@ let
             packageId = "image";
             usesDefaultFeatures = false;
           }
+          "percent-encoding"
           {
             name = "pty-process";
             packageId = "pty-process";
             features = [ "async" ];
           }
           "rex-client"
-          "rextile-pane"
+          "rextile-ipc"
           "rextile-vt"
           "rextile-wm"
           {
@@ -27981,6 +27967,7 @@ let
             features = [ "derive" ];
           }
           "serde_json"
+          "tar"
           {
             name = "tokio";
             packageId = "tokio";
@@ -27989,10 +27976,16 @@ let
               "io-util"
               "macros"
               "net"
+              "process"
               "rt-multi-thread"
               "sync"
               "time"
             ];
+          }
+          {
+            name = "uuid";
+            packageId = "uuid";
+            features = [ "v4" ];
           }
           "wl-clipboard-rs"
           "zed-font-kit"
@@ -28021,11 +28014,7 @@ let
             features = [ "pkg-config" ];
           }
           "png"
-          {
-            name = "serde";
-            packageId = "serde";
-            features = [ "derive" ];
-          }
+          "rextile-ipc"
         ];
         devDependencies = [
           "base64"

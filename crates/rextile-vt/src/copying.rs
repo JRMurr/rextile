@@ -1,7 +1,6 @@
 //! Copy mode: moving over a terminal and its scrollback, and selecting text there, by keyboard.
 //! It works on a copy of the terminal, as it was: output that comes meanwhile moves nothing.
 
-mod operation;
 mod text;
 
 use std::time::Duration;
@@ -14,7 +13,7 @@ use ghostty_vt::{
     terminal::{Point, PointSpace},
 };
 
-pub use operation::{Again, Direction, Find, Kind, Move, Operation, To};
+pub use rextile_ipc::copying::{Again, Direction, Find, Kind, Move, Operation, To};
 pub(crate) use text::At;
 use text::{Size as Word, Text, Unit, Way};
 

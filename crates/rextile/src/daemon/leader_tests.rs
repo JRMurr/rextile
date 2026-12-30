@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use rextile_pane::ipc::{Request, open, send};
-use rextile_pane::leader::{Chosen, wait};
-use rextile_pane::operate::Task;
+use rextile_ipc::leader::{Chosen, wait};
+use rextile_ipc::operate::Task;
+use rextile_ipc::{Request, open, send};
 use serde_json::{Value, json};
 use tokio::io::{BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};

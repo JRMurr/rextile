@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::Daemon;
 use crate::model::class_block;
-use rextile_pane::ipc::{Native, Place, SendWindow};
+use rextile_ipc::{Native, Place, SendWindow};
 
 impl Daemon {
     /// The focused window, if it isn't a pane, and where it may go.

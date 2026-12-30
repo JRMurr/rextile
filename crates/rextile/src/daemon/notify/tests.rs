@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use hegel::generators as gs;
-use rextile_pane::ipc::{Rename, Request, send};
+use rextile_ipc::{Rename, Request, send};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 

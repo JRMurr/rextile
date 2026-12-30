@@ -4,7 +4,7 @@ members = [
   "crates/rex-fake",
   "crates/rextile",
   "crates/rextile-mount",
-  "crates/rextile-pane",
+  "crates/rextile-ipc",
   "crates/rextile-term",
   "crates/rextile-vt",
   "crates/rextile-wm",
@@ -15,7 +15,7 @@ default-members = [
   "crates/rex-fake",
   "crates/rextile",
   "crates/rextile-mount",
-  "crates/rextile-pane",
+  "crates/rextile-ipc",
   "crates/rextile-vt",
   "crates/rextile-wm",
 ]
@@ -28,7 +28,7 @@ edition = "2024"
 [workspace.dependencies]
 rex-client = { path = "crates/rex-client" }
 rex-fake = { path = "crates/rex-fake" }
-rextile-pane = { path = "crates/rextile-pane" }
+rextile-ipc = { path = "crates/rextile-ipc" }
 rextile-vt = { path = "crates/rextile-vt" }
 rextile-wm = { path = "crates/rextile-wm" }
 

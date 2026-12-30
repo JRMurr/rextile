@@ -15,13 +15,11 @@ use rex_client::{
     link::{Signal, link},
     steady::{Next, Rex, Steady},
 };
-use rextile_pane::{
+use rextile_ipc::{
+    self as ipc, Open, Request,
     call::Call,
-    drag::{Cell, Files, News, Offer, Part, Place, Takes, part},
-    ipc::{self, Open, Request},
     leader::{self, Binding, Chosen},
     operate::{Asked as Tasks, Task},
-    session::{arrival, labels, relabels},
 };
 use rextile_vt::{
     copying::Operation,
@@ -30,6 +28,11 @@ use rextile_vt::{
 use rextile_wm::{model::Labels, wm};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::{
+    drag::{Cell, Files, News, Offer, Part, Place, Takes, part},
+    session::{arrival, labels, relabels},
+};
 
 /// Most updates held for the window. A program that writes faster than it draws waits.
 pub const HELD: usize = 64;

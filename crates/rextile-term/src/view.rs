@@ -16,10 +16,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use rex_client::apc::{Piece, Splitter};
-use rextile_pane::{
-    drag::{Cell, Gives, Part},
-    leader::Binding,
-};
+use rextile_ipc::leader::Binding;
 use rextile_vt::{
     arrival::Arrival,
     copying::{Copying, Direction},
@@ -33,9 +30,11 @@ use rextile_vt::{
     picture::Layer,
     search::Found,
     theme::{RgbColor, Theme},
+};
+use rextile_wm::{
+    model::Labels,
     title::{DISCONNECTED, compose},
 };
-use rextile_wm::model::Labels;
 use tokio::sync::oneshot;
 
 use crate::{
@@ -43,6 +42,7 @@ use crate::{
     binding::{Bindings, Does},
     brush::{Brush, hsla},
     copied,
+    drag::{Cell, Gives, Part},
     font::Metrics,
     grab::Grab,
     keys::Shortcut,

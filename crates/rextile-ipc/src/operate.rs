@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rextile_vt::copying::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::sleep;
 
-use crate::ipc::{self, Request};
+use crate::copying::Operation;
 use crate::leader::Binding;
+use crate::{self as ipc, Request};
 
 /// Between tries while the daemon is away.
 const RETRY: Duration = Duration::from_secs(1);
@@ -74,7 +74,7 @@ impl Asked {
 
 #[cfg(test)]
 mod tests {
-    use rextile_vt::copying::{Direction, Find, Kind, Move, To};
+    use crate::copying::{Direction, Find, Kind, Move, To};
 
     use super::*;
 

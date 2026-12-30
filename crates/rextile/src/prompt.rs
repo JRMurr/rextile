@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::tty::{self, RawMode};
 use rex_client::prompt::{Answer, Item, Kind, Pick, Prompt};
-use rextile_pane::ipc::{self, Request};
+use rextile_ipc::{self as ipc, Request};
 
 /// Titled; the main screen left alone, long lines cut rather than wrapped, pastes told from typing.
 const SETUP: &str = "\x1b]2;Rex\x07\x1b[?1049h\x1b[?7l\x1b[?2004h";
