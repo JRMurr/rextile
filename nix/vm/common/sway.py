@@ -1,5 +1,6 @@
 # Sway, as scenarios.py asks of a window manager.
 PLAIN = "main"
+ZOOMS = False
 
 
 def sway(command):

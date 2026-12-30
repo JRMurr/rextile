@@ -2,6 +2,7 @@
 SPECIAL = "special:"
 PLAIN = "1"
 SIDE = "side"
+ZOOMS = True
 
 
 def asked(what):

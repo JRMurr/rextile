@@ -17,6 +17,9 @@ use rextile_pane::ipc::RunAction;
 
 /// How long a host may take to list its actions.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// What the names of the actions of blocks have, and those of the configuration file don't.
+const BLOCK_ACTION: char = '.';
+
 /// What an action is told it was run from. Many queue what the client is to do only for this or a
 /// key, and call `client.perform` otherwise.
 #[derive(Clone, Copy)]
@@ -72,7 +75,8 @@ impl Daemon {
         self.starting(host, (&name, Value::Null), Origin::Palette, focused)
     }
 
-    /// Runs an action with its arguments on a pane, if `host` has that, apart from the daemon.
+    /// Runs an action with its arguments on a pane, apart from the daemon. An action of the
+    /// configured server's file reaches the panes of every host; another host's, only its own.
     pub(super) fn starting(
         &self,
         host: &str,
@@ -80,16 +84,33 @@ impl Daemon {
         origin: Origin,
         pane: Option<(String, String)>,
     ) -> Result<impl Future<Output = Result<Ran>> + use<>> {
-        let away = || format!("{} is away", self.name(host));
-        let control = self.rex(host).with_context(away)?.clone();
+        let holder = pane.as_ref().map(|(session, _)| self.host_of(session));
+        let holder = holder.unwrap_or_else(|| host.to_string());
+        // Rex runs a block's action only on the server that has the block.
+        let host = match name.contains(BLOCK_ACTION) {
+            true => &holder,
+            false => host,
+        };
+        let away = |host| format!("{} is away", self.name(host));
+        let control = self.rex(host).with_context(|| away(host))?.clone();
 
         let mut args = json!({"action": name, "args": args, "origin": origin.name()});
-        let pane = pane.filter(|(s, _)| self.host_of(s) == host);
+        if host == LOCAL {
+            args["servers"] = json!(self.servers());
+        }
+        if host == LOCAL && holder != LOCAL {
+            self.rex(&holder).with_context(|| away(&holder))?;
+            args["server"] = json!(self.name(&holder));
+        }
+        let pane = pane.filter(|_| host == LOCAL || holder == host);
         if let Some((session, block)) = &pane {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);
         }
-        let host = host.to_string();
+        let host = match &pane {
+            Some(_) => holder,
+            None => host.to_string(),
+        };
         Ok(async move {
             let reply = control.call("client.action", args).await?;
             Ok(Ran { host, pane, reply })

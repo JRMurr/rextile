@@ -27,6 +27,14 @@ pub enum Event<'a> {
         /// The program's block, if it named one.
         block: Option<&'a str>,
     },
+    /// An action this client runs needs a call made on another server.
+    Call {
+        call_id: &'a str,
+        /// As this client named it to `client.action`.
+        server: &'a str,
+        method: &'a str,
+        args: &'a Value,
+    },
     /// An action asks the user something: a [`crate::prompt::Prompt`], or one of a later Rex.
     Asked {
         call_id: &'a str,
@@ -68,6 +76,12 @@ impl<'a> Event<'a> {
                 action: payload["action"].as_str()?,
                 args: &payload["args"],
                 block: payload["block_id"].as_str(),
+            },
+            "client_call_requested" => Event::Call {
+                call_id: payload["call_id"].as_str()?,
+                server: payload["server"].as_str()?,
+                method: payload["method"].as_str()?,
+                args: &payload["args"],
             },
             "client_prompt_requested" => Event::Asked {
                 call_id: payload["call_id"].as_str()?,

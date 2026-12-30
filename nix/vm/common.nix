@@ -35,17 +35,27 @@ pkgs.testers.runNixOSTest {
         spawn_timeout_secs = 300;
       };
     };
+    # Unlocked by a signal here.
+    security.pam.services.swaylock = { };
     environment.systemPackages = [
       pkgs.foot
-      (pkgs.python3.withPackages (ps: [ ps.websockets ]))
+      (pkgs.python3.withPackages (ps: [
+        ps.dbus-python
+        ps.pygobject3
+        ps.websockets
+      ]))
+      pkgs.fuzzel
+      pkgs.swaylock
     ];
   };
 
   testScript = ''
+    import shlex
     import typing
 
     ${base.prelude}
     HOLD_BLOCKS = "python3 ${./hold-blocks.py} ${base.runtimeDir}/rex.sock"
+    NOTIFICATIONS = "python3 ${./notifications.py} /tmp/notifications"
     TERMINAL = "${terminal}"
 
     class Window(typing.NamedTuple):

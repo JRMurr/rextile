@@ -18,7 +18,7 @@ const COPY_MODE: &str = "pane.copy_mode.";
 
 /// An action of the configuration file that ran.
 pub struct Ran {
-    /// The key of the host it ran on.
+    /// The key of the host its calls went to, unless it named another.
     pub host: String,
     /// The session and block it ran on, if any.
     pub pane: Option<(String, String)>,

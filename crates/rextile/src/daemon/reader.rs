@@ -169,9 +169,10 @@ impl Reader {
                 self.tell(News::Ended(id.into()))
             }
             Event::Block { .. } => self.tell(News::Block(event)),
-            Event::Perform { .. } | Event::Asked { .. } | Event::AskedNoMore(_) => {
-                self.tell(News::Asks(event))
-            }
+            Event::Perform { .. }
+            | Event::Call { .. }
+            | Event::Asked { .. }
+            | Event::AskedNoMore(_) => self.tell(News::Asks(event)),
             Event::ViewChanged { session, revision } => {
                 let held = self.held.get(session).map(|s| s.revision);
                 if held.is_some_and(|held| revision <= held) {

@@ -29,7 +29,10 @@ Actions you define with [`rex.action`](https://www.superlogical.com/rex/docs/cus
 Rex's config are in `rextile menu` and the DUX shell launcher. When one
 [asks you something](https://www.superlogical.com/rex/docs/customize/custom-ui), rextile opens a
 floating window: type to answer or filter, Enter to confirm, Tab to tick one of several, Escape to
-cancel. Item icons aren't shown, and `rex.server` finds no other servers.
+cancel. Item icons aren't shown.
+
+Those of the configured server work in panes of [other hosts](hosts.md) too, and `rex.server` finds
+the hosts that rextile is connected to. Those of another host work in its own panes only.
 
 An action can have rextile do these with `rex.client.queue`, and `session.select` with
 `rex.client.perform` too. Others are skipped.
