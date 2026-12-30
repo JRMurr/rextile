@@ -17,7 +17,7 @@ const OPTIONS: [&str; 6] = [
     "BatchMode=yes",
     "ClearAllForwardings=yes",
     "ForwardAgent=no",
-    // A dead connection must not outlive `SILENCE`, or reconnecting would share it.
+    // A dead connection must not outlive our own, or reconnecting would share it.
     "ServerAliveInterval=5",
     "ServerAliveCountMax=3",
     "ConnectTimeout=10",

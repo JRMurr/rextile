@@ -934,3 +934,36 @@ async fn what_is_typed_while_a_tab_moves_arrives() {
     let _ = timeout(PATIENCE, arrived).await;
     assert_eq!(std::fs::read_to_string(&typed).unwrap(), keys);
 }
+
+/// A stall of this process, such as while the machine sleeps, isn't Rex's silence.
+#[tokio::test]
+#[ignore = "needs rex; the term-rex check runs it"]
+async fn what_is_typed_after_a_stall_arrives() {
+    const STALL: Duration = Duration::from_secs(7);
+
+    let dir = scratch("term-rex-stalls");
+    let (_rex, endpoint, control) = real_rex(&dir).await;
+    let typed = dir.join("typed");
+    let script = format!("stty raw -echo; exec cat > {}", typed.display());
+    let block = running(&endpoint, &control, &script).await;
+    let mut ends = follow(Server::parse(&endpoint), block, SIZE, theme(""));
+    while next(&mut ends).await != Update::Live(true) {}
+    // For its first pings to be answered.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // The link runs on this thread too.
+    std::thread::sleep(STALL);
+    ends.input.send(Input::Typed("pwd".into())).unwrap();
+
+    let arrived = async {
+        while std::fs::read_to_string(&typed).unwrap_or_default() != "pwd" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(PATIENCE, arrived)
+        .await
+        .expect("the keys to arrive");
+    while let Ok(update) = ends.updates.try_recv() {
+        assert_ne!(update, Update::Live(false), "the connection was dropped");
+    }
+}

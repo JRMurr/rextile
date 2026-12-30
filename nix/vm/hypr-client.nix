@@ -26,8 +26,8 @@ pkgs.testers.runNixOSTest {
 
     # A case takes seconds here: fewer than on sway.
     ran = machine.succeed(
-        "for tests in ${wmTests}/tests/*; do as-user env HEGEL_TEST_CASES=60 $tests --ignored hypr:: 2>&1 || exit 1; done"
+        "for tests in ${wmTests}/tests/*; do as-user env HEGEL_TEST_CASES=60 $tests --ignored --test-threads=1 hypr:: 2>&1 || exit 1; done"
     )
-    assert "1 passed" in ran, ran
+    assert "2 passed" in ran, ran
   '';
 }

@@ -250,10 +250,10 @@ impl Hypr {
 #[async_trait]
 impl Wm for Hypr {
     async fn install(&self) -> Result<()> {
-        self.eval(&layout::install()?)
+        // At once: a config reload in between would forget the layout, which the rest needs.
+        self.eval(&format!("{} {}", layout::install()?, define_no_binds()))
             .await
             .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
-        self.eval(&define_no_binds()).await?;
         eprintln!("rextile: loaded the Lua layout");
         Ok(())
     }
@@ -649,6 +649,28 @@ mod tests {
     fn the_fake_does_as_hyprland_does(tc: hegel::TestCase) {
         let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
         does_as_the_fake(&tc, &Hypr::running(Path::new(&dir)).unwrap());
+    }
+
+    /// Such as while NixOS switches, which reloads twice.
+    #[tokio::test]
+    #[ignore = "needs a Hyprland of its own; the vm-hypr-client check starts one"]
+    async fn the_layout_loads_through_reloads() {
+        const TIMES: usize = 100;
+
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let hypr = Hypr::running(Path::new(&dir)).unwrap();
+        let reloads = async {
+            for _ in 0..TIMES {
+                hypr.request("/reload").await.unwrap();
+            }
+        };
+        let loads = async {
+            for time in 0..TIMES {
+                let loaded = hypr.install().await;
+                loaded.unwrap_or_else(|err| panic!("load {time}: {err:#}"));
+            }
+        };
+        tokio::join!(reloads, loads);
     }
 
     #[test]
