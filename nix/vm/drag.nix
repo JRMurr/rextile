@@ -113,8 +113,11 @@ pkgs.testers.runNixOSTest {
           fill_outbox()
           on_server = f"as-user rex -S {server} --autostart=false"
           machine.succeed(f"{on_server} new files")
+          shell = json.loads(machine.succeed(f"{on_server} block ls -s files --json"))["blocks"][0]["block_id"]
           options = json.dumps({"working_dir": OUTBOX})
           machine.succeed(f"{on_server} block new -s files {BROWSER} '{options}'")
+          # Its window may open late, and move the others during a drag.
+          machine.succeed(f"{on_server} block close {shell}")
           machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
           rextile("show files")
           wait_for(browser, "the browser", 60)
