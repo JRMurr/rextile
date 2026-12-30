@@ -81,6 +81,26 @@ let
       // (if cfg.term.enable then from cfg.term.package "rextile-term" else { })
       // (if cfg.mount.enable then from cfg.mount.package "rextile-mount" else { })
   '';
+
+  fuzzDir = "target/dev-fuzz";
+  # Where nix/vm/fuzz.nix puts the trace it is given.
+  fuzzTrace = "/tmp/earlier.bin";
+  runFuzz = ''
+    # What Bombadil is to do, and a trace of an earlier run.
+    fuzz() {
+      local out=$PWD/${fuzzDir}
+      mkdir -p "$out"
+      nix build .#vm-fuzz.driver -o "$out/driver"
+      local state
+      state=$(mktemp -d)
+      trap "rm -rf '$state'" EXIT
+      unset DISPLAY WAYLAND_DISPLAY
+      env XDG_RUNTIME_DIR="$state" FUZZ_ARGS="$1" ''${2:+FUZZ_TRACE="$(realpath "$2")"} \
+        "$out/driver/bin/nixos-test-driver" -o "$out" > "$out/vm.log" 2>&1 || local failed=$?
+      cat "$out/traces/log"
+      return "''${failed:-0}"
+    }
+  '';
 in
 {
   # Commands run in the caller's cwd; these all need the repo root.
@@ -212,6 +232,30 @@ in
         command "vm-shell" { description = "start the VM test's Python driver, VM kept running"; }
           ''
             nix run .#checks.x86_64-linux.vm-hyprland.driverInteractive -- "$@"
+          '';
+    };
+
+  fuzz =
+    command "fuzz"
+      {
+        description = "have Bombadil do random things to rextile-term in a VM: dev fuzz [5m]; traces go to ${fuzzDir}";
+      }
+      ''
+        ${runFuzz}
+        fuzz "fuzz --exit-on-violation --time-limit-run 60s --time-limit-fuzz ''${1:-5m}"
+      ''
+    // {
+      reproduce =
+        command "fuzz-reproduce" { description = "do what a trace did: dev fuzz reproduce TRACE"; }
+          ''
+            ${runFuzz}
+            fuzz "test --reproduce ${fuzzTrace}" "''${1:?usage: dev fuzz reproduce TRACE}"
+          '';
+      shrink =
+        command "fuzz-shrink" { description = "find a shorter way to a violation: dev fuzz shrink TRACE"; }
+          ''
+            ${runFuzz}
+            fuzz "shrink --trace ${fuzzTrace}" "''${1:?usage: dev fuzz shrink TRACE}"
           '';
     };
 

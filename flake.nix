@@ -34,6 +34,11 @@
       url = "github:JRMurr/nargs";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Only for `dev fuzz`. The released binary, which is static: its flake would build it.
+    bombadil = {
+      url = "file+https://github.com/antithesishq/bombadil/releases/download/v0.9.0/bombadil-x86_64-linux";
+      flake = false;
+    };
   };
 
   outputs =
@@ -47,6 +52,7 @@
       nargs,
       rex,
       home-manager,
+      bombadil,
       ...
     }:
     {
@@ -116,6 +122,12 @@
         packages.docs = docs.site;
         packages.mount = rustAttrs.mount;
         packages.term = rustAttrs.term;
+        # Not a check, which `dev vm` would run too.
+        packages.vm-fuzz = import ./nix/vm/fuzz.nix {
+          inherit pkgs bombadil;
+          rex = rex.packages.${system}.rex;
+          module = self.nixosModules.default;
+        };
 
         checks =
           rustAttrs.checks
