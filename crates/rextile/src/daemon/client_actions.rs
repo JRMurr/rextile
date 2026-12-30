@@ -10,6 +10,11 @@ use super::Daemon;
 use super::serve::answer;
 use rex_client::control::unless_lost;
 use rextile_pane::ipc::{Request, Side};
+use rextile_pane::operate::operation;
+use rextile_vt::copying::Operation;
+
+/// What the names of copy mode's actions start with.
+const COPY_MODE: &str = "pane.copy_mode.";
 
 /// An action of the configuration file that ran.
 pub struct Ran {
@@ -43,6 +48,8 @@ enum PaneDeed {
     Close,
     Zoom,
     Float,
+    /// A step of its window's copy mode.
+    Copying(Operation),
 }
 
 /// Show a session's tab: its active one, unless one is named.
@@ -72,7 +79,11 @@ impl Deed {
             "pane.close" => PaneDeed::Close,
             "pane.zoom" => PaneDeed::Zoom,
             "pane.float" => PaneDeed::Float,
-            _ => return Ok(None),
+            "pane.copy" => PaneDeed::Copying(Operation::Copy),
+            _ => match name.strip_prefix(COPY_MODE) {
+                Some(step) => PaneDeed::Copying(operation(step, args)?),
+                None => return Ok(None),
+            },
         };
         Ok(Some(Self::Pane(pane)))
     }
@@ -161,6 +172,7 @@ impl Daemon {
             PaneDeed::Close => self.close(pane).await,
             PaneDeed::Zoom => self.toggle_zoom(pane).await,
             PaneDeed::Float => self.toggle_float(pane).await,
+            PaneDeed::Copying(step) => self.operated.send(block, step).map(|()| Value::Null),
         };
         done.map(drop)
     }
@@ -208,6 +220,11 @@ mod tests {
             ("pane.close", pane(PaneDeed::Close)),
             ("pane.zoom", pane(PaneDeed::Zoom)),
             ("pane.float", pane(PaneDeed::Float)),
+            ("pane.copy", pane(PaneDeed::Copying(Operation::Copy))),
+            (
+                "pane.copy_mode.yank",
+                pane(PaneDeed::Copying(Operation::Yank)),
+            ),
             (
                 "session.undo_close",
                 Some(Deed::Command(Request::UndoClose)),

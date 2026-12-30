@@ -1,6 +1,7 @@
 //! The terminal side of a pane: what is drawn, titled, typed and asked.
 
 pub mod arrival;
+pub mod copying;
 pub mod drag;
 pub mod grid;
 pub mod hyperlink;

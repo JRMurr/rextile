@@ -12,6 +12,7 @@ use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
 use rextile_pane::ipc::{Request, send};
+use rextile_vt::copying::{Move, Operation, To};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::process::{Child, Command, Stdio};
@@ -898,6 +899,35 @@ async fn queued_pane_actions_act_on_the_pane_the_action_ran_on() {
         run_queueing(queued, None).await.unwrap();
         let expected = [(method.to_string(), json!(BLOCK))];
         assert_eq!(*changes.lock().unwrap(), expected, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn queued_copy_mode_steps_go_to_the_pane_the_action_ran_on() {
+    let (rig, _) = distracted("queue-copy", Fate::Stays).await;
+    let (mut asked, _open) = open(&Request::Operations(BLOCK.into())).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+
+    let queued = json!([
+        {"action": "pane.copy_mode.enter", "args": {}},
+        {"action": "pane.copy_mode.move", "args": {"to": "down", "count": 2}},
+        {"action": "pane.copy"},
+    ]);
+    // Until its window is known.
+    while run_queueing(queued.clone(), None).await.is_err() {
+        rig.wm.focus(Some(&block_class(BLOCK)));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let down = Move {
+        to: To::Down,
+        count: Some(2),
+        select: false,
+    };
+    for expected in [Operation::Enter, Operation::Move(down), Operation::Copy] {
+        let line = timeout(PATIENCE, asked.next_line()).await.unwrap().unwrap();
+        let told: Operation = serde_json::from_str(&line.unwrap()).unwrap();
+        assert_eq!(told, expected);
     }
 }
 

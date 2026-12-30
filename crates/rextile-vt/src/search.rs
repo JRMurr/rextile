@@ -11,7 +11,7 @@ use ghostty_vt::{
     terminal::{PointCoordinate, PointSpace},
 };
 
-use crate::grid::Size;
+use crate::{copying::At, grid::Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -48,11 +48,22 @@ impl Finder {
         Ok(Self(Search::new(terminal)?))
     }
 
-    pub fn find(&mut self, terminal: &Terminal, needle: &str) -> Result<()> {
+    pub fn seek(&mut self, terminal: &Terminal, needle: &str) -> Result<()> {
         self.0.set_needle(terminal, Some(needle))?;
         self.0.run(terminal)?;
-        self.0.select_next(terminal)?;
         Ok(())
+    }
+
+    /// Where each match starts, from the top.
+    pub fn places(&mut self, terminal: &Terminal) -> Result<Vec<At>> {
+        self.0.run(terminal)?;
+        let mut places = Vec::new();
+        for found in self.0.matches(terminal)? {
+            let start = terminal.point_from_grid_ref(&found.start(), PointSpace::Screen)?;
+            places.extend(start.map(At::from));
+        }
+        places.sort();
+        Ok(places)
     }
 
     pub fn step(&mut self, terminal: &Terminal, step: Step) -> Result<()> {

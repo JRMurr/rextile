@@ -33,6 +33,7 @@ An action can have rextile do these with `rex.client.queue`, and `session.select
 | `session.undo_close` | Brings back the pane closed last |
 | `pane.split`, `pane.split.right` and so on | Opens a shell beside the action's pane. There is no `auto` |
 | `pane.close`, `pane.zoom`, `pane.float` | Closes, zooms or floats the action's pane |
+| `pane.copy`, `pane.copy_mode.enter` and so on | Copies the selection in the action's pane, or does a step of its [copy mode](term.md#copy-mode); in rextile-term only |
 
 The action's pane is the one that had the focus when the action started.
 

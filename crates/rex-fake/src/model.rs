@@ -426,6 +426,11 @@ impl Model {
         Ok(())
     }
 
+    /// The time in which closes can be undone runs out.
+    pub fn expire_closes(&mut self) {
+        self.closed.clear();
+    }
+
     /// Bring back the block closed last. If its session changed since, it comes back to a tab of
     /// its own here, where Rex finds it a place near its old one.
     fn undo_close(&mut self) -> Result<Value, Refusal> {

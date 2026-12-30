@@ -22,12 +22,13 @@ pub use ghostty_vt::{
 };
 
 use crate::{
+    copying::At,
     hyperlink::Link,
     mouse::{self, Motion, Mouse, Spot, Told},
     picture::{self, Album, Picture, Pixels},
     screen::decode,
     search::{Finder, Found, Mark, Place, Step},
-    theme::{Pair, RgbColor, Theme},
+    theme::{Paint, Pair, RgbColor, Theme},
 };
 
 /// Until the first resize.
@@ -40,6 +41,8 @@ const PASTE_END: &str = "\x1b[201~";
 const LONGEST_REPORT: usize = 8;
 /// How long a program may take to redraw before what it has done is shown, as in Ghostty.
 const LONGEST_REDRAW: Duration = Duration::from_secs(1);
+/// Of a sequence whose end hasn't come yet, in bytes: a copy of the terminal needs its start.
+const LONGEST_SEQUENCE: usize = 64 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -138,6 +141,13 @@ pub struct Cursor {
     pub color: RgbColor,
 }
 
+/// Where copy mode's cursor is on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Caret {
+    pub row: u16,
+    pub columns: Range<u16>,
+}
+
 /// What to draw.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -190,6 +200,8 @@ struct Canvas {
     focus: Focus,
     beat: Beat,
     finder: Option<Finder>,
+    /// Goes in place of the program's cursor.
+    caret: Option<Caret>,
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
@@ -215,6 +227,7 @@ impl Grid {
     pub(crate) fn new(mut terminal: Terminal, theme: Theme) -> Result<Self> {
         put_on(&mut terminal, &theme)?;
         picture::allow(&mut terminal)?;
+        terminal.set_continuation_max_bytes(LONGEST_SEQUENCE)?;
         let size = Size {
             columns: terminal.cols()?,
             rows: terminal.rows()?,
@@ -238,6 +251,19 @@ impl Grid {
 
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    pub(crate) fn size(&self) -> Size {
+        self.size
+    }
+
+    pub(crate) fn theme(&self) -> Theme {
+        self.canvas().theme.clone()
+    }
+
+    /// Show copy mode's cursor.
+    pub(crate) fn caret(&mut self, caret: Caret) {
+        self.canvas().caret = Some(caret);
     }
 
     /// Not to be kept while the terminal is written to, which may draw.
@@ -265,12 +291,26 @@ impl Grid {
 
     /// Show where `needle` is, scrollback included, and go to the newest. Case doesn't matter.
     pub fn find(&mut self, needle: &str) -> Result<()> {
+        self.seek(needle)?;
+        self.step(Step::Older)
+    }
+
+    /// Show where `needle` is, without going there.
+    pub(crate) fn seek(&mut self, needle: &str) -> Result<()> {
         let mut canvas = self.canvas();
         let finder = match &mut canvas.finder {
             Some(finder) => finder,
             none => none.insert(Finder::new(&self.terminal)?),
         };
-        finder.find(&self.terminal, needle)
+        finder.seek(&self.terminal, needle)
+    }
+
+    /// Where each place found starts, from the top.
+    pub(crate) fn places(&self) -> Result<Vec<At>> {
+        match &mut self.canvas().finder {
+            Some(finder) => finder.places(&self.terminal),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Go to the next place found.
@@ -430,6 +470,7 @@ impl Canvas {
             focus: Focus::Elsewhere,
             beat: Beat::On,
             finder: None,
+            caret: None,
             state: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
@@ -465,10 +506,17 @@ impl Canvas {
             text: colors.foreground,
             background: colors.background,
             palette: &palette,
+            under_cursor: match self.caret {
+                Some(_) => self.theme.current.text,
+                None => self.theme.under_cursor,
+            },
         };
         let blinks = snapshot.cursor()?.blinking && self.focus == Focus::Here;
-        let cursor = cursor(&snapshot, self.focus, colors.cursor.unwrap_or(inks.text))?;
-        let blinks = blinks && cursor.is_some();
+        let cursor = match &self.caret {
+            Some(caret) => Some(inks.caret(caret, self.focus)),
+            None => cursor(&snapshot, self.focus, colors.cursor.unwrap_or(inks.text))?,
+        };
+        let blinks = blinks && cursor.is_some() && self.caret.is_none();
         let cursor = cursor.filter(|_| !blinks || self.beat == Beat::On);
         // Only a block hides the text under it, which is then drawn again on top.
         let split = cursor
@@ -571,6 +619,23 @@ struct Inks<'a> {
     text: RgbColor,
     background: RgbColor,
     palette: &'a Palette,
+    under_cursor: Paint,
+}
+
+impl Inks<'_> {
+    /// In the color of the match a search is at, to tell it from a program's.
+    fn caret(&self, caret: &Caret, focus: Focus) -> Cursor {
+        let paint = self.theme.current.background;
+        Cursor {
+            row: caret.row,
+            columns: caret.columns.clone(),
+            shape: match focus {
+                Focus::Here => Shape::Block,
+                Focus::Elsewhere => Shape::Hollow,
+            },
+            color: paint.on(self.text, self.background),
+        }
+    }
 }
 
 /// Gathers a row's cells, left to right.
@@ -649,7 +714,7 @@ impl<'a> Painter<'a> {
         }
         let cursor = self.under == Some(column);
         let color = if cursor {
-            self.inks.theme.under_cursor.on(text, behind)
+            self.inks.under_cursor.on(text, behind)
         } else {
             text
         };

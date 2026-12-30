@@ -69,6 +69,11 @@ function M.restore()
     return hl.dsp.exec_cmd(M.bin .. " restore")
 end
 
+-- Select and copy text in the focused pane by keyboard, in rextile-term only.
+function M.copy_mode()
+    return hl.dsp.exec_cmd(M.bin .. " copy-mode")
+end
+
 -- Move the focused pane beside its neighbour in Rex: side is l, r, u or d.
 function M.move(side)
     return hl.dsp.layout("move " .. side)

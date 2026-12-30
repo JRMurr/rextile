@@ -28026,6 +28026,11 @@ let
             features = [ "pkg-config" ];
           }
           "png"
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
         ];
         devDependencies = [
           "hegeltest"

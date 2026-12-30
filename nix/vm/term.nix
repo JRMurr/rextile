@@ -10,6 +10,19 @@ let
     inherit pkgs rex module;
     terminal = "rextile-term";
   };
+
+  actions = pkgs.writeText "init.lua" ''
+    rex.action {
+      name = "copy_line", title = "Copy a line",
+      run = function()
+        rex.client.queue("pane.copy_mode.enter")
+        rex.client.queue("pane.copy_mode.move", { to = "history_bottom" })
+        rex.client.queue("pane.copy_mode.move", { to = "up", count = 5 })
+        rex.client.queue("pane.copy_mode.select", { mode = "line" })
+        rex.client.queue("pane.copy_mode.yank")
+      end,
+    }
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-term";
@@ -295,6 +308,57 @@ pkgs.testers.runNixOSTest {
         assert not {CURRENT, FOUND} & colors(), "marks stay"
         press("'echo typed-$((40 + 3))' -k Return")
         wait_for(lambda: "typed-43" in shown(), "the typing")
+
+    with subtest("text that scrolled away is copied by keyboard"):
+        def clipboard():
+            return machine.execute("as-user timeout 5 wl-paste --no-newline")[1]
+
+        def view():
+            """What the window shows, its cursor included."""
+            left, top, width, height = area()
+            return machine.succeed(f"as-user grim -t ppm -g '{left},{top} {width}x{height}' - | md5sum")
+
+        rex(f"send -b {block} --submit 'clear; echo first word; seq 200; ( (sleep 8; seq 300 400) & )'")
+        wait_for(lambda: "200" in shown(), "the numbers")
+        time.sleep(SLOW)
+        assert CURRENT not in colors(), "copy mode is on"
+        rextile("copy-mode")
+        wait_for(lambda: CURRENT in colors(), "copy mode's cursor")
+
+        press("'?first' -k Return")
+        machine.screenshot("copy-mode")
+        press("wve")
+        before = view()
+        # Neither the keys nor what the program writes changes what is shown.
+        wait_for(lambda: "400" in shown(), "more output", 30)
+        assert view() == before, "the output shows"
+        press("y")
+        wait_for(lambda: clipboard() == "word", f"the word, not {clipboard()}")
+        assert CURRENT not in colors(), "copy mode stays on"
+        assert "wve" not in shown(), shown()
+
+    with subtest("copy mode's steps can be asked for"):
+        rextile("copy-mode")
+        rextile("""copy-mode move '{"to": "history_bottom"}'""")
+        rextile("""copy-mode move '{"to": "up", "count": 3}'""")
+        rextile("""copy-mode select '{"mode": "line"}'""")
+        time.sleep(SLOW)
+        rextile("copy-mode yank")
+        wait_for(lambda: clipboard() in map(str, range(390, 401)), f"a number, not {clipboard()}")
+
+        rextile("copy-mode")
+        wait_for(lambda: CURRENT in colors(), "copy mode's cursor")
+        press("-k Escape")
+        wait_for(lambda: CURRENT not in colors(), "copy mode to end")
+        assert machine.execute("as-user rextile copy-mode move")[0] != 0, "a move to nowhere"
+
+    with subtest("a Rex action copies by copy mode's steps"):
+        machine.succeed("cp ${actions} /tmp/rex/init.lua")
+        rex("api call server.config_reload '{}'")
+        machine.succeed("as-user wl-copy nothing")
+        rextile("run copy_line")
+        wait_for(lambda: clipboard() in map(str, range(390, 401)), f"a number, not {clipboard()}")
+        wait_for(lambda: CURRENT not in colors(), "copy mode to end")
 
     with subtest("a link opens with Ctrl and a click"):
         LINK = "https://rex.example/docs"

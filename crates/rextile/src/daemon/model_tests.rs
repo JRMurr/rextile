@@ -873,6 +873,8 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             tc.note("restart");
             // What it hasn't heard by then is lost.
             settled(rig, rex).await;
+            // A new daemon opens no tab that it was never shown, which an undo could bring back.
+            rex.0.lock().unwrap().model.expire_closes();
             rig.wm.unsee();
             rig.restart().await;
             show_all(rig, rex).await;
