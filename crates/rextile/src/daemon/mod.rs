@@ -2,6 +2,7 @@
 //! the CLI.
 
 mod arrange;
+mod calls;
 mod client_actions;
 mod closing;
 mod customs;
@@ -43,6 +44,7 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use calls::CallOn;
 use client_actions::Finished;
 use closing::{Closing, Step};
 use endings::Endings;
@@ -344,6 +346,20 @@ impl Daemon {
         }
 
         match event {
+            RexEvent::Call {
+                call_id,
+                server,
+                method,
+                args,
+            } => {
+                let request = CallOn {
+                    call_id,
+                    server,
+                    method,
+                    args,
+                };
+                self.call_on(host, control, request);
+            }
             RexEvent::AskedNoMore(call_id) => self.prompts.end(host, call_id),
             // The configured server asks on its own connection too.
             RexEvent::Asked { .. } if self.hosts.is_local(host) => {}

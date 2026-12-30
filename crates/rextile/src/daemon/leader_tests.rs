@@ -157,7 +157,7 @@ async fn what_is_chosen_runs_on_the_waiting_pane() {
         .unwrap();
     let action = json!({
         "action": "hello", "args": {"loud": true}, "origin": "key",
-        "session_id": SESSION, "block_id": BLOCK,
+        "session_id": SESSION, "block_id": BLOCK, "servers": [],
     });
     assert_eq!(led.called(), [("client.action".into(), action)]);
 
@@ -190,11 +190,169 @@ async fn an_action_rextile_lacks_is_told() {
     );
 }
 
+const ATTICS: &str = "session:00000000-0000-0000-0000-0000000000a0";
+const ATTIC_TAB: &str = "window:00000000-0000-0000-0000-0000000000a1";
+/// The attic's pane.
+const AWAY: &str = "block:00000000-0000-0000-0000-0000000000a2";
+
+/// A daemon whose Rex lists a second server, the attic, with the focus in its pane. Each server
+/// notes the calls that aren't the daemon's own.
+struct Apart {
+    rig: Rig,
+    home: Calls,
+    attic: Calls,
+}
+
+impl Apart {
+    /// While an action runs, its server asks for a call on the attic, which answers `split`.
+    async fn start(name: &str, split: fn() -> Answer) -> Self {
+        let attic = Calls::default();
+        let noted = attic.clone();
+        let endpoint = fake_rex(
+            &scratch(&format!("{name}-attic")),
+            move |method, payload| {
+                if matches!(
+                    method,
+                    "client.action" | "session.new_split" | "client.reply"
+                ) {
+                    noted.lock().unwrap().push((method.into(), payload.clone()));
+                }
+                match method {
+                    "session.attach_all" => {
+                        Answer::Ok(json!({"sessions": [{"session_id": ATTICS}]}))
+                    }
+                    "session.view" => Answer::Ok(view(ATTICS, ATTIC_TAB, &[AWAY])),
+                    "session.new_split" => split(),
+                    _ => Answer::Ok(json!({})),
+                }
+            },
+        );
+
+        let home = Calls::default();
+        let noted = home.clone();
+        let rig = Rig::start(name, move |method, payload| {
+            if matches!(
+                method,
+                "client.action" | "session.new_split" | "client.reply"
+            ) {
+                noted.lock().unwrap().push((method.into(), payload.clone()));
+            }
+            match method {
+                "hosts.list" => Answer::Ok(json!({"hosts": [
+                    {"id": "host:attic", "label": "attic", "endpoints": [endpoint]},
+                ]})),
+                "client.action" => {
+                    let server = &payload["servers"][0]["id"];
+                    let events = server.is_string().then(|| wants_split(server));
+                    Answer::Then(json!({"client_actions": []}), events.into_iter().collect())
+                }
+                _ => one_session(method, payload),
+            }
+        })
+        .await;
+        rig.until(|listing| listing.contains(ATTICS)).await;
+        send(&Request::Show(ATTIC_TAB.into())).await.unwrap();
+        rig.wm.focus(Some(&block_class(AWAY)));
+        Self { rig, home, attic }
+    }
+
+    async fn run(&self, action: &str) -> Result<()> {
+        let (choose, waited) = oneshot::channel();
+        choose.send(chosen(action, Value::Null)).unwrap();
+        let ran = timeout(PATIENCE, wait(AWAY.into(), waited)).await.unwrap();
+        assert!(self.rig.wm.has_binds());
+        ran
+    }
+}
+
+fn wants_split(server: &Value) -> Value {
+    json!({"type": "client_call_requested", "payload": {
+        "call_id": "7", "server": server, "method": "session.new_split",
+        "args": {"anchor_id": AWAY},
+    }})
+}
+
+/// The arguments of the calls of `method`, once there is one.
+async fn heard(calls: &Calls, method: &str) -> Vec<Value> {
+    let of = || {
+        let calls = calls.lock().unwrap();
+        let of = calls.iter().filter(|(name, _)| name == method);
+        of.map(|(_, args)| args.clone()).collect::<Vec<_>>()
+    };
+    eventually(method, || !of().is_empty()).await;
+    of()
+}
+
+#[tokio::test]
+async fn an_action_reaches_the_server_of_another_host_s_pane() {
+    let split = || Answer::Ok(json!({"block_id": "block:new"}));
+    let apart = Apart::start("leader-apart", split).await;
+    apart.run("hello").await.unwrap();
+
+    let [ran] = &heard(&apart.home, "client.action").await[..] else {
+        panic!("one action");
+    };
+    assert_eq!(ran["session_id"], ATTICS);
+    assert_eq!(ran["block_id"], AWAY);
+    assert_eq!(ran["server"], "attic");
+    assert_eq!(ran["servers"][0]["name"], "attic");
+
+    let splits = heard(&apart.attic, "session.new_split").await;
+    assert_eq!(splits, [json!({"anchor_id": AWAY})]);
+    let replies = heard(&apart.home, "client.reply").await;
+    let expected = json!({"call_id": "7", "result": {"block_id": "block:new"}});
+    assert_eq!(replies, [expected]);
+}
+
+#[tokio::test]
+async fn an_action_hears_why_another_server_refused() {
+    let apart = Apart::start("leader-apart-no", || Answer::Refuse("conflict")).await;
+    apart.run("hello").await.unwrap();
+    let replies = heard(&apart.home, "client.reply").await;
+    assert_eq!(replies[0]["error"]["code"], "conflict");
+}
+
+/// Rex takes those on the block's own server only.
+#[tokio::test]
+async fn a_block_s_own_action_runs_on_its_server() {
+    let apart = Apart::start("leader-apart-block", || Answer::Silence).await;
+    apart.run("com.superlogical.terminal.reset").await.unwrap();
+    let ran = heard(&apart.attic, "client.action").await;
+    assert_eq!(ran[0]["block_id"], AWAY);
+    assert_eq!(ran[0]["server"], Value::Null);
+    assert!(apart.home.lock().unwrap().is_empty());
+}
+
+/// It could otherwise run anything on the user's other machines.
+#[tokio::test]
+async fn another_host_can_t_have_calls_made() {
+    let replies = Calls::default();
+    let noted = replies.clone();
+    let attic = fake_rex(&scratch("relay-attic"), move |method, payload| {
+        if method == "client.reply" {
+            noted.lock().unwrap().push((method.into(), payload.clone()));
+        }
+        match method {
+            "session.attach_all" => {
+                Answer::Then(json!({"sessions": []}), vec![wants_split(&json!("local"))])
+            }
+            _ => Answer::Ok(json!({})),
+        }
+    });
+    let _rig = Rig::start("relay-host", move |method, payload| match method {
+        "hosts.list" => Answer::Ok(json!({"hosts": [
+            {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+        ]})),
+        "session.new_split" => panic!("called for another host"),
+        _ => one_session(method, payload),
+    })
+    .await;
+    let replies = heard(&replies, "client.reply").await;
+    assert_eq!(replies[0]["error"]["code"], "refused");
+}
+
 #[tokio::test]
 async fn a_function_does_nothing_in_another_host_s_pane() {
-    const ATTICS: &str = "session:00000000-0000-0000-0000-0000000000a0";
-    const ATTIC_TAB: &str = "window:00000000-0000-0000-0000-0000000000a1";
-    const AWAY: &str = "block:00000000-0000-0000-0000-0000000000a2";
     let attic = fake_rex(&scratch("leader-attic"), |method, _| match method {
         "session.attach_all" => Answer::Ok(json!({"sessions": [{"session_id": ATTICS}]})),
         "session.view" => Answer::Ok(view(ATTICS, ATTIC_TAB, &[AWAY])),

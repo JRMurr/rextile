@@ -30,6 +30,35 @@ let
       --extra-listen http://127.0.0.1:${toString atticHttpPort} --allow-anonymous \
       --config /tmp/attic/init.lua
   '';
+  # Actions of the local server's file that work on panes of the host.
+  actions = pkgs.writeText "init.lua" ''
+    rex.action {
+      name = "open_beside",
+      title = "Open Beside",
+      run = function(ctx)
+        local _, err = rex.session.new_split{
+          anchor_id = ctx.block_id,
+          direction = "horizontal",
+          side = "after",
+          focus = true,
+          layout = rex.layout.block{
+            flavor = "com.superlogical.terminal.shell",
+            options = { command = { "top" } },
+          },
+        }
+        if err then error(err) end
+      end,
+    }
+    rex.action {
+      name = "make_on_attic",
+      title = "Make on Attic",
+      run = function()
+        local attic = assert(rex.server("attic"))
+        local _, err = attic.session.create{ label = "made-by-action" }
+        if err then error(err) end
+      end,
+    }
+  '';
   # Its plain HTTP listener behind TLS, as Tailscale Serve puts a tailnet server.
   atticHttpPort = 8080;
   atticTlsPort = 8443;
@@ -171,6 +200,23 @@ pkgs.testers.runNixOSTest {
         window = our_clients("address")[block]
         size = json.loads(attic(f"api call com.superlogical.terminal.size '{json.dumps({'session_id': listed('upstairs')['session_id'], 'block_id': block, 'args': {}})}'"))
         assert size.get("owner"), size
+
+        # An action of the local server's file, on the host's pane.
+        machine.succeed("cp ${actions} /tmp/rex/init.lua")
+        rex("config reload")
+        focus(block)
+        rextile("run open_beside")
+        wait_for(lambda: len(listed("upstairs")["windows"][0]["blocks"]) == 2, "the pane beside it")
+        beside = next(b["block_id"] for b in listed("upstairs")["windows"][0]["blocks"] if b["block_id"] != block)
+        wait_for(lambda: beside in our_clients("address"), "its window", 30)
+        machine.wait_until_succeeds(f"as-user rex -S ${atticSocket} --autostart=false capture -b {beside} | grep -q Tasks:", timeout=10 * PATIENCE)
+        focus(block)
+        rextile("run make_on_attic")
+        assert "made-by-action" in attic("ls"), attic("ls")
+        focus(beside)
+        rextile("close")
+        wait_for(lambda: beside not in our_clients("address"), "its window to close")
+        focus(block)
 
         machine.succeed("as-user systemctl --user stop attic")
         wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
