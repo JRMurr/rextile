@@ -6,7 +6,9 @@ use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
     workspace,
 };
-use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, moment, scratch, view};
+use crate::testing::{
+    Answer, FakeWm, PATIENCE, Speed, eventually, fake_rex, moment, scratch, view,
+};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_ipc::copying::{Move, Operation, To};
@@ -760,6 +762,49 @@ async fn an_action_shows_the_session_it_queued() {
     let queued = json!([select(json!({"session_id": NEW, "window_id": LATER_TAB}))]);
     run_queueing(queued, None).await.unwrap();
     assert_eq!(rig.wm.shown(), Some(workspace(NEW, LATER_TAB)));
+}
+
+/// A daemon that has just shown the first tab of session `NEW`, whose windows open slowly, over
+/// another tab. Returns the workspaces of both, the new one first.
+async fn arriving(name: &str, clock: Option<&Clock>) -> (Rig, String, String) {
+    let rig = Rig::start(name, queueing).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    let (new, old) = (workspace(NEW, NEW_TAB), workspace(SESSION, TAB));
+
+    send(&Request::Show(TAB.into())).await.unwrap();
+    eventually("its window", || !rig.wm.classes(&old).is_empty()).await;
+    if let Some(clock) = clock {
+        clock.pass(Duration::from_secs(1)).await;
+    }
+    rig.wm.set_speed(Speed::Held);
+    let queued = json!([select(json!({"session_id": NEW}))]);
+    run_queueing(queued, None).await.unwrap();
+    assert!(rig.wm.classes(&new).is_empty(), "its window is there");
+    (rig, new, old)
+}
+
+/// The window manager focuses the old tab's window as a menu gives up the keyboard, and shows that
+/// tab with it.
+#[tokio::test]
+async fn a_new_tab_outlasts_a_menu_that_closes_over_it() {
+    let (rig, new, old) = arriving("menu-closes", None).await;
+
+    // Hyprland does so twice.
+    for _ in 0..2 {
+        rig.wm.show(&old).await.unwrap();
+        eventually("the new tab again", || rig.wm.shown() == Some(new.clone())).await;
+    }
+}
+
+#[tokio::test]
+async fn a_tab_shown_by_hand_stays_though_one_before_has_no_window_yet() {
+    let clock = Clock::stop();
+    let (rig, _, old) = arriving("by-hand", Some(&clock)).await;
+
+    clock.pass(Duration::from_secs(3)).await;
+    rig.wm.show(&old).await.unwrap();
+    clock.pass(Duration::from_secs(1)).await;
+    assert_eq!(rig.wm.shown(), Some(old));
 }
 
 /// What comes after it may count on it.

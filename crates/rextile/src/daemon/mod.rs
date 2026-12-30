@@ -50,6 +50,7 @@ use float::{Floated, Left};
 use focus::Focus;
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
+use landing::Bare;
 use last::Last;
 pub use launch::Launcher;
 use leader::Leader;
@@ -121,6 +122,7 @@ struct Daemon {
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
     focus: Focus,
+    bare: Option<Bare>,
     notifier: Notifier,
 }
 
@@ -196,6 +198,7 @@ async fn run_in(
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
         focus: Focus::default(),
+        bare: None,
         notifier,
         held: None,
     };
@@ -588,6 +591,10 @@ impl Daemon {
             Event::ConfigReloaded => self.install().await?,
             Event::TabShown(name) => {
                 self.look().await?;
+                // Its own event follows.
+                if name.is_some() && self.show_bare_again().await? {
+                    return Ok(());
+                }
                 // On an empty workspace, no window is told to have the focus.
                 if self.wm.focused().await?.is_none() {
                     self.focus.seen = None;

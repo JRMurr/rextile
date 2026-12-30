@@ -5,11 +5,22 @@
 //! the focus in any other way is the user's pick.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use anyhow::Result;
+use tokio::time::Instant;
 
 use super::Daemon;
 use crate::model::{class_block, workspace};
+
+/// How soon after a tab is shown a menu that closes can take the screen from it.
+const MENU_CLOSES: Duration = Duration::from_secs(1);
+
+/// A tab shown before it had a window to focus, by workspace, until one gets the focus.
+pub(super) struct Bare {
+    tab: String,
+    since: Instant,
+}
 
 /// The tabs whose focus is yet to land, by ID.
 pub(super) type Landings = BTreeMap<String, Landing>;
@@ -77,6 +88,30 @@ impl Daemon {
         Ok(())
     }
 
+    /// Take note of a tab just shown, if it has no window yet.
+    pub(super) fn note_bare(&mut self, tab: &str) {
+        let has_window = self
+            .windows
+            .iter()
+            .any(|w| w.hidden.as_deref() == Some(tab));
+        self.bare = (!has_window).then(|| Bare {
+            tab: tab.into(),
+            since: Instant::now(),
+        });
+    }
+
+    /// Show a tab again that had no window to keep the focus: as a menu gives up the keyboard,
+    /// Hyprland focuses the window from before, which shows that one's tab. Whether it did.
+    pub(super) async fn show_bare_again(&mut self) -> Result<bool> {
+        self.bare.take_if(|bare| bare.since.elapsed() > MENU_CLOSES);
+        let covered = self.bare.as_ref().map(|bare| bare.tab.clone());
+        let Some(tab) = covered.filter(|tab| !self.shown.contains(tab)) else {
+            return Ok(false);
+        };
+        self.show_landing(&tab).await?;
+        Ok(true)
+    }
+
     /// Look where the focus is, once the window manager told that a window of `class` got it: that
     /// may be past, and sway passes over other windows when it nests a tab's anew.
     pub(super) async fn focused(&mut self, class: &str) -> Result<()> {
@@ -90,6 +125,12 @@ impl Daemon {
         }
 
         let told = class_block(class);
+        let tab = told
+            .as_deref()
+            .and_then(|block| self.sessions.holding(block))
+            .map(|(session, tab)| workspace(&session.id, &tab.id));
+        self.bare.take_if(|bare| Some(&bare.tab) == tab.as_ref());
+
         for landing in self.focus.landings.values_mut() {
             landing
                 .passed

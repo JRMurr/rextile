@@ -257,6 +257,7 @@ impl Daemon {
             Visibility::Flipped => !self.wm.shown_tabs().await?.contains(&target),
         };
         if !show {
+            self.bare = None;
             self.wm.hide(&target).await?;
             return Ok(json!({"workspace": target, "shown": false}));
         }
@@ -272,6 +273,7 @@ impl Daemon {
         self.last.set(&target);
         self.opened.insert(target.clone());
         self.sync().await?;
+        self.note_bare(&target);
         Ok(json!({"workspace": target, "shown": true}))
     }
 

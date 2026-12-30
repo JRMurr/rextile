@@ -158,6 +158,9 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: "from the bar" in sessions(), "the new session")
           wait_for(lambda: tab("from the bar")["shown"], "it to show")
           wait_for(lambda: popout() is None, "the popout to close")
+          # The popout had the keyboard, which can bring back the tab from before.
+          time.sleep(1)
+          assert tab("from the bar")["shown"], "the tab from before is back"
           rextile("kill 'from the bar'")
           wait_for(lambda: "from the bar" not in sessions(), "it to go")
 
