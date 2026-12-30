@@ -2,14 +2,14 @@
 title = "rextile"
 description = "Rex's panes as windows of Hyprland or sway"
 language = "en"
-src = "docs"
+src = "."
 
 [build]
-build-dir = "target/book"
+build-dir = "../target/book"
 create-missing = false
 
 [output.html]
 # GitHub Pages serves it there.
 site-url = "/rextile/"
 git-repository-url = "https://github.com/JRMurr/rextile"
-edit-url-template = "https://github.com/JRMurr/rextile/edit/main/{path}"
+edit-url-template = "https://github.com/JRMurr/rextile/edit/main/docs/{path}"

@@ -8,7 +8,7 @@ cargo fmt --check || {
 }
 
 echo "Running nixfmt check..."
-nixfmt --check flake.nix commands.nix nix/*.nix nix/*/*.nix || {
+nixfmt --check flake.nix scripts/commands.nix nix/*.nix nix/*/*.nix || {
     echo "Format check failed. Run 'dev fmt' to fix."
     exit 1
 }
