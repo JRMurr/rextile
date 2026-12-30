@@ -1,5 +1,5 @@
 # The Rust crates, each a derivation of its own by way of crate2nix: a build redoes only the
-# crates that changed. `dev crates` writes Cargo.nix again after Cargo.lock changes.
+# crates that changed. `dev crates` writes crates/Cargo.nix again after Cargo.lock changes.
 {
   /**
     type: pkgs :: Pkgs
@@ -34,7 +34,7 @@ let
     test.build.workspaceMember = "crates/${crate}";
   };
 
-  workspace = pkgs.callPackage ../Cargo.nix {
+  workspace = pkgs.callPackage ../crates/Cargo.nix {
     crate2nixLib = tools;
     crate2nixConfig = {
       baseConfig = "0.16";
@@ -100,7 +100,7 @@ in
       "rust-analyzer"
     ];
   };
-  # Writes Cargo.nix.
+  # Writes crates/Cargo.nix.
   crate2nix = tools.internal.crate2nix;
   binary = members.rextile.build;
   mount = members.rextile-mount.build;

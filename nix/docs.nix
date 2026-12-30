@@ -5,18 +5,8 @@
   binary,
 }:
 let
-  inherit (pkgs) lib;
-
   site = pkgs.runCommand "rextile-docs" { nativeBuildInputs = [ pkgs.mdbook ]; } ''
-    mdbook build --dest-dir $out ${
-      lib.fileset.toSource {
-        root = ../.;
-        fileset = lib.fileset.unions [
-          ../book.toml
-          ../docs
-        ];
-      }
-    }
+    mdbook build --dest-dir $out ${../docs}
   '';
 in
 {

@@ -5,9 +5,9 @@ stubs = ["@callpackage"]
 
 # nargs dev commands. .nargs/ is linked by the dev shell's shellHook.
 [context.nargs]
-includes = ["commands.nix"]
+includes = ["scripts/commands.nix"]
 stubs = ["./.nargs/nargs.tix"]
 
 [project]
-includes = ["nix/*.nix", "nix/modules/*.nix", "nix/vm/*.nix", "flake.nix", "default.nix", "commands.nix"]
+includes = ["nix/*.nix", "nix/modules/*.nix", "nix/vm/*.nix", "flake.nix", "default.nix", "scripts/commands.nix"]
 excludes = ["result", ".direnv", ".claude"]

@@ -87,7 +87,7 @@
           packages = [
             (nargs.lib.mkCli pkgs {
               name = "dev";
-              file = "commands.nix";
+              file = "scripts/commands.nix";
             })
           ];
           buildInputs = [
@@ -101,7 +101,7 @@
           ++ ghostty.inputs.buildInputs
           ++ rustAttrs.gpui.libraries;
 
-          # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
+          # tix stubs for scripts/commands.nix, pinned to the locked nargs (see tix.toml).
           shellHook = ''
             mkdir -p .nargs
             ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix

@@ -133,7 +133,7 @@ in
 
   fmt = command "fmt" { } ''
     cargo fmt "$@"
-    nixfmt flake.nix commands.nix nix/*.nix nix/*/*.nix
+    nixfmt flake.nix scripts/commands.nix nix/*.nix nix/*/*.nix
   '';
 
   lint = command "lint" {
@@ -144,7 +144,7 @@ in
 
   docs = command "docs" {
     description = "serve the docs, built again at each change";
-  } ''${pkgs.mdbook}/bin/mdbook serve "$@"'';
+  } ''${pkgs.mdbook}/bin/mdbook serve docs "$@"'';
 
   dist = command "dist" {
     description = "cargo-dist, which packs releases: dev dist generate, dev dist plan";
@@ -155,8 +155,8 @@ in
   } ''exec scripts/release "$@"'';
 
   crates = command "crates" {
-    description = "write Cargo.nix again, after Cargo.lock changed";
-  } "nix run .#crate2nix -- generate --no-embed-lib";
+    description = "write crates/Cargo.nix again, after Cargo.lock changed";
+  } "nix run .#crate2nix -- generate --no-embed-lib -o crates/Cargo.nix";
 
   rex =
     command "rex" { description = "run a throwaway Rex server in the foreground"; } ''
