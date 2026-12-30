@@ -131,6 +131,12 @@ impl Rig {
         (self.daemon, self.desk) = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
     }
 
+    /// Restart the daemon with `term` as its terminal.
+    pub async fn update(&mut self, term: &str) {
+        self.launcher.term = Some(term.into());
+        self.restart().await;
+    }
+
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
     pub async fn until(&self, check: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + PATIENCE;

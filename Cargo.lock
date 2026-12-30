@@ -4819,6 +4819,7 @@ dependencies = [
  "rextile-pane",
  "rextile-vt",
  "rextile-wm",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

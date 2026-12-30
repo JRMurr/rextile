@@ -89,6 +89,8 @@ struct State {
     rearranged: Vec<Rearranged>,
     binds: Binds,
     listeners: Vec<UnboundedSender<Event>>,
+    /// The command that ends the process of all windows.
+    fatal: Option<String>,
 }
 
 impl State {
@@ -515,6 +517,11 @@ impl FakeWm {
         state.frozen.insert(address);
     }
 
+    /// All windows are of one process, which `command` ends.
+    pub fn end_by(&self, command: &str) {
+        self.state().fatal = Some(command.into());
+    }
+
     /// The classes of the windows in a tab.
     pub fn classes(&self, tab: &str) -> BTreeSet<String> {
         let state = self.state();
@@ -544,8 +551,13 @@ impl Wm for FakeWm {
         Ok(())
     }
 
-    async fn exec(&self, _command: &str) -> Result<()> {
-        Ok(())
+    async fn exec(&self, command: &str) -> Result<()> {
+        let mut state = self.state();
+        if state.fatal.as_deref() != Some(command) {
+            return Ok(());
+        }
+        let windows: Vec<_> = state.windows.iter().map(|w| w.address.clone()).collect();
+        windows.iter().try_for_each(|window| state.remove(window))
     }
 
     async fn spawn(&self, _command: &str, class: &str, tab: &str, _manner: Manner) -> Result<()> {

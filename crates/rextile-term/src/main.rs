@@ -49,7 +49,7 @@ struct Args {
     #[arg(
         long = "endpoint",
         env = "REX_SERVER",
-        required_unless_present = "program"
+        required_unless_present_any = ["program", "replace"]
     )]
     endpoints: Vec<String>,
     /// The window's app ID; by default the one rextile places it by.
@@ -71,10 +71,13 @@ struct Args {
     columns: Option<u16>,
     #[arg(long, requires = "columns")]
     rows: Option<u16>,
-    #[arg(env = "REX_SESSION", required_unless_present = "program")]
+    #[arg(env = "REX_SESSION", required_unless_present_any = ["program", "replace"])]
     session: Option<String>,
-    #[arg(env = "REX_BLOCK", required_unless_present = "program")]
+    #[arg(env = "REX_BLOCK", required_unless_present_any = ["program", "replace"])]
     block: Option<String>,
+    /// Open no window, but end the processes of other builds, whose panes rextile then opens again.
+    #[arg(long, conflicts_with = "program")]
+    replace: bool,
     /// A program of this machine to run in place of a block.
     #[arg(last = true, requires = "class")]
     program: Vec<String>,
@@ -82,6 +85,9 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.replace {
+        return share::replace(&share::socket()?);
+    }
     let listener = match share::enter(&share::socket()?, &args, share::PATIENCE)? {
         Turn::Done => return Ok(()),
         Turn::First(listener) => Some(listener),

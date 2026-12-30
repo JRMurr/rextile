@@ -110,7 +110,8 @@ From your Ghostty config it also takes `cursor-style-blink`, the `title` and `sy
 ## One process
 
 One process draws all its windows, which saves memory. If it crashes, they all close and open again;
-the panes run on in Rex meanwhile. After an update, new windows get a new process.
+the panes run on in Rex meanwhile. After an update of `rextile-term` they do the same, once the
+daemon restarts, which the home-manager module sees to.
 
 ## Files of other machines
 
