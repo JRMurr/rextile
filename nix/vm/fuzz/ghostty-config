@@ -1,0 +1,7 @@
+# So that pictures of a pane are the same.
+cursor-style-blink = false
+keybind = ctrl+shift+e=text:bound\x20
+keybind = ctrl+shift+u=scroll_page_up
+keybind = ctrl+shift+x=csi:C
+keybind = ctrl+shift+i=ignore
+keybind = ctrl+shift+b=increase_font_size:3

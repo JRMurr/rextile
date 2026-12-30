@@ -1,5 +1,17 @@
 {
   "nodes": {
+    "bombadil": {
+      "flake": false,
+      "locked": {
+        "narHash": "sha256-uLaf6fu/xKmZ9IcMoF43fTpZVHjSywu7KUpzrW1S3eA=",
+        "type": "file",
+        "url": "https://github.com/antithesishq/bombadil/releases/download/v0.9.0/bombadil-x86_64-linux"
+      },
+      "original": {
+        "type": "file",
+        "url": "https://github.com/antithesishq/bombadil/releases/download/v0.9.0/bombadil-x86_64-linux"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1797626930,
@@ -210,6 +222,7 @@
     },
     "root": {
       "inputs": {
+        "bombadil": "bombadil",
         "crate2nix": "crate2nix",
         "flake-compat": "flake-compat",
         "flake-utils": "flake-utils",

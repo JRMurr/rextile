@@ -215,6 +215,10 @@ in
           '';
     };
 
+  fuzz = command "fuzz" {
+    description = "have Bombadil do random things to rextile-term in a VM: dev fuzz [5m], dev fuzz reproduce|shrink TRACE";
+  } ''exec scripts/fuzz "$@"'';
+
   nest =
     command "nest"
       {
