@@ -573,7 +573,7 @@ impl View {
                 }
             }
             Shortcut::Paste => self.paste_copied(cx),
-            Shortcut::PasteSelection => self.paste(cx.read_from_primary(), cx),
+            Shortcut::PasteSelection => self.paste_selection(cx),
             Shortcut::PageUp => self.scroll(ScrollViewport::Delta(-page), cx),
             Shortcut::PageDown => self.scroll(ScrollViewport::Delta(page), cx),
             Shortcut::Top => self.scroll(ScrollViewport::Top, cx),
@@ -654,6 +654,21 @@ impl View {
                     view.scroll(ScrollViewport::Bottom, cx);
                     view.ask(Input::Drop { at: None, files });
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Hyprland tells gpui of a selection only while the pointer is over one of its windows.
+    fn paste_selection(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            let reading = cx
+                .background_executor()
+                .spawn(async { copied::selection() });
+            let text = reading.await.ok().map(ClipboardItem::new_string);
+            // Fails once the window is gone.
+            let _ = view.update(cx, |view, cx| {
+                view.paste(text.or_else(|| cx.read_from_primary()), cx);
             });
         })
         .detach();
