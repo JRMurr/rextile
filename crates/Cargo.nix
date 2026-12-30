@@ -27709,20 +27709,9 @@ let
           }
         ];
         hasLib = false;
-        integrationTestNames = [ "pane" ];
-        testTargets = [
-          {
-            name = "pane";
-            path = "tests/pane.rs";
-            requiredFeatures = [ ];
-          }
-        ];
         examples = [ ];
         benches = [ ];
-        sourceRoots = [
-          "src/main.rs"
-          "tests/pane.rs"
-        ];
+        sourceRoots = [ "src/main.rs" ];
         localCrate = "/rextile";
         dependencies = [
           "anyhow"
@@ -27762,7 +27751,6 @@ let
               "io-std"
               "io-util"
               "process"
-              "signal"
               "time"
               "sync"
             ];
@@ -27789,15 +27777,6 @@ let
             name = "rextile-wm";
             packageId = "rextile-wm";
             features = [ "testing" ];
-          }
-          {
-            name = "rustix";
-            packageId = "rustix";
-            features = [
-              "process"
-              "pty"
-              "termios"
-            ];
           }
           "schemars"
           {
@@ -28035,8 +28014,6 @@ let
         localCrate = "/rextile-vt";
         dependencies = [
           "anyhow"
-          "base64"
-          "crossterm"
           "ghostty-vt"
           {
             name = "ghostty-vt-sys";
@@ -28051,6 +28028,7 @@ let
           }
         ];
         devDependencies = [
+          "base64"
           "hegeltest"
         ];
 

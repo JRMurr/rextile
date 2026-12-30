@@ -16,7 +16,7 @@ rextile-wm.workspace = true
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-std", "io-util", "process", "signal", "time", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-std", "io-util", "process", "time", "sync"] }
 tokio-tungstenite.workspace = true
 toml = "0.9"
 zbus.workspace = true
@@ -29,7 +29,6 @@ path = "src/main.rs"
 hegeltest.workspace = true
 rex-fake.workspace = true
 rextile-wm = { workspace = true, features = ["testing"] }
-rustix = { workspace = true, features = ["process", "pty", "termios"] }
 schemars = "1"
 tokio = { workspace = true, features = ["test-util"] }
 ts-rs = "12"

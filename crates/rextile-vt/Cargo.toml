@@ -5,8 +5,6 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
-crossterm.workspace = true
 # Pinned: nix/ghostty.nix fetches the libghostty source this version was built from.
 ghostty-vt = "=0.9.0"
 # Only to turn on `pkg-config`: link nix/ghostty.nix's prebuilt libghostty-vt instead of running Zig.
@@ -15,4 +13,5 @@ png = "0.18"
 serde.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 hegeltest.workspace = true

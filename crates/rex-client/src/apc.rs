@@ -5,7 +5,7 @@
 
 const TERMINATOR: &[u8] = b"\x1b\\";
 
-/// A run of the data stream: program output for the local terminal, or a message from Rex.
+/// A run of the data stream: program output, or a message from Rex.
 #[derive(Debug, PartialEq)]
 pub enum Piece {
     Output(Vec<u8>),

@@ -31,11 +31,10 @@ let
     touch /tmp/asked
   '';
 
-  # Shows a file viewer's pane in another terminal, once it asked Rex which pane it has.
+  # Takes the place of a file viewer, once it asked Rex which pane it has.
   ownViewer = pkgs.writeShellScript "own-viewer" ''
     rex whoami --json | ${pkgs.jq}/bin/jq -r .block_id >> /tmp/own-panes
-    exec ${pkgs.foot}/bin/foot --app-id "$REXTILE_CLASS" \
-      rextile pane "$REX_SESSION" "$REX_BLOCK"
+    exec ${pkgs.foot}/bin/foot --app-id "$REXTILE_CLASS" --title own-viewer sleep infinity
   '';
   # Its window can't be told for its pane's.
   strayBrowser = pkgs.writeShellScript "stray-browser" ''
@@ -189,8 +188,7 @@ pkgs.testers.runNixOSTest {
         )
         machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
         rextile("show files")
-        shown_titled(table, "sales.csv")
-        wait_for(lambda: "1200" in screen(table), "the table")
+        shown_titled(table, "own-viewer")
         assert machine.succeed("cat /tmp/own-panes").split().count(table) == 1
         machine.succeed("pgrep -x foot")
 

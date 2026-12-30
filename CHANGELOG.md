@@ -4,6 +4,7 @@
 
 - Panes no longer open in Ghostty, only in rextile-term. Remove `terminal` from config.toml, and
   `terminal` and `term.enable` from the Nix modules. `term` now defaults to `rextile-term`
+- `rextile pane`, which showed a pane in any terminal, is gone
 
 ## 0.1.0
 

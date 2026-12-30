@@ -309,7 +309,7 @@ impl Wm for Sway {
         self.run(&exec(command)).await
     }
 
-    /// One to float does so from the start: tiled first, Ghostty would take its own default size
+    /// One to float does so from the start: tiled first, a window may take its own default size
     /// once it floats.
     async fn spawn(&self, command: &str, class: &str, tab: &str, manner: Manner) -> Result<()> {
         let mut commands = vec![format!("assign {} workspace {tab}", of_class(class))];

@@ -17,15 +17,14 @@ use rex_client::{
 };
 use rextile_pane::{
     call::Call,
-    drag::{Files, News, Offer, Part, Place, Takes, part},
+    drag::{Cell, Files, News, Offer, Part, Place, Takes, part},
     ipc::{self, Open, Request},
     leader::{self, Binding, Chosen},
     operate::{Asked as Tasks, Task},
-    session::{Change, arrival, change, labels},
+    session::{arrival, labels, relabels},
 };
 use rextile_vt::{
     copying::Operation,
-    drag::Cell,
     theme::{RgbColor, Theme},
 };
 use rextile_wm::{model::Labels, wm};
@@ -596,9 +595,10 @@ impl Link {
     async fn signal(&mut self, signal: Signal) -> Result<(), Dropped> {
         match signal {
             Signal::Up(control) => {
-                // If it fails, opening the stream says why.
+                // Before anything is typed: Rex would refuse it. If it fails, opening the stream
+                // says why.
                 let _ = self.attach(&control).await;
-                // First, as what is typed until then is dropped.
+                // Before the rest, as what is typed until then is dropped.
                 self.control.send_replace(Some(control.clone()));
                 self.describe(&control).await?;
                 self.stream.hurry();
@@ -625,7 +625,7 @@ impl Link {
             return Ok(());
         }
         // The program's title is in its output.
-        if change(event, &self.block) == Some(Change::Labels) {
+        if relabels(event, &self.block) {
             self.label(&control).await?;
         }
         Ok(())
@@ -661,10 +661,9 @@ impl Link {
         let Some(control) = self.control.borrow().clone() else {
             bail!("Rex is away");
         };
-        let nonce = async |stream: &mut data::Stream| Ok(stream.nonce);
         let opened = self
             .stream
-            .open(&self.server, &control, &self.block, nonce)
+            .open(&self.server, &control, &self.block)
             .await?;
         if let Some(nonce) = opened {
             // If the window is gone, the loop finds out.

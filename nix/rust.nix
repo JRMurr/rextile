@@ -19,17 +19,11 @@ let
 
   gpui = import ./gpui.nix { inherit pkgs; };
 
-  # A crate's tests, with the fixtures and other files that they read.
-  withFixtures = crate: files: {
+  # A crate's tests, with the other files that they read.
+  withFiles = crate: files: {
     test.build.src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions (
-        [
-          (../crates + "/${crate}")
-          ../fixtures
-        ]
-        ++ files
-      );
+      fileset = lib.fileset.unions ([ (../crates + "/${crate}") ] ++ files);
     };
     test.build.workspaceMember = "crates/${crate}";
   };
@@ -69,13 +63,13 @@ let
         buildInputs = [ pkgs.fontconfig ];
       };
       crates.rextile-term.buildInputs = gpui.libraries;
-      crates.rextile = withFixtures "rextile" [
+      crates.rextile = withFiles "rextile" [
         ../docs/config.md
         ../docs/config.schema.json
         ../docs/types
       ];
-      crates.rextile-vt = withFixtures "rextile-vt" [ ];
-      crates.rextile-wm = withFixtures "rextile-wm" [ ];
+      crates.rextile-vt = withFiles "rextile-vt" [ ../fixtures ];
+      crates.rextile-wm = withFiles "rextile-wm" [ ../fixtures ];
     };
   };
   members = workspace.workspaceMembers;

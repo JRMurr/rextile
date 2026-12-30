@@ -13,7 +13,7 @@ const TERMINAL_UI: &str = "terminal";
 const TILED: &str = "tiled";
 const MINIMIZED: &str = "minimized";
 const BLOCK_PREFIX: &str = "block:";
-/// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
+/// Starts the app ID of a pane's window: no colon, as in a GTK one. Each block gets its own.
 const CLASS_PREFIX: &str = "dev.rextile.b";
 /// The class of windows that ask the user something.
 pub const PROMPT_CLASS: &str = "dev.rextile.prompt";
@@ -468,7 +468,7 @@ fn tail(id: &str) -> &str {
     &id[id.len().saturating_sub(ID_TAIL)..]
 }
 
-/// The Ghostty class that tags a block's window.
+/// The class that tags a block's window.
 pub fn block_class(block: &str) -> String {
     let uuid = block.strip_prefix(BLOCK_PREFIX).unwrap_or(block);
     format!("{CLASS_PREFIX}{uuid}")
