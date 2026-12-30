@@ -5,88 +5,52 @@ import glob
 import json
 import os
 import re
+import signal
 import socket
-import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import desk
+from desk import Refused, log, rex, run, wait
+
 PROTOCOL = 0
 # Above the slowest action, which waits for Rex to be back and then for the panes to settle.
-STALL_MS = 60_000
+STALL_MS = 90_000
 LABEL = "fuzz"
-CLASS = "dev.rextile.b"
-TERM = "rextile-term"
+PROGRAMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs.sh")
+OPENED = "/tmp/opened"
+# Pictures of panes that didn't look the same once opened again.
+ODD = "/tmp/traces/odd"
 
 SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
 PAIR = {"split": {"direction": "horizontal", "ratio": 0.5, "before": SHELL, "after": SHELL}}
 
-POLL_SECS = 0.1
 # Each look asks several programs, all at once.
 LOOKERS = ThreadPoolExecutor(16)
 # Unchanged for this many looks in a row, the panes have settled.
 CALM_LOOKS = 4
 SETTLE_SECS = 5
 RESET_SECS = 30
+# For what shows no change that a look would see.
+BEAT_SECS = 0.3
 
-CRASH = r"panicked at|dumped core"
 MARK = re.compile(r"mark-(\d{4})x")
+LINK = "https://rex.example/docs"
+# In place of a pane, for a mark that no pane may get.
+NOWHERE = -1
 
-COPY, SEARCH = "copy", "search"
-CTRL_SHIFT = ("-M", "ctrl", "-M", "shift")
-FONT_KEYS = {"bigger": "equal", "smaller": "minus", "usual": "0"}
+COPY, SEARCH, CONFIRM = "copy", "search", "confirm"
+# These stay until Ctrl+C.
+STAYING = {"cat", "mouse", "full", "busy"}
 
-
-class Refused(Exception):
-    """The action couldn't be done."""
-
-
-def log(text):
-    print(text, file=sys.stderr, flush=True)
-
-
-def run(*command, check=True):
-    done = subprocess.run(command, capture_output=True, text=True)
-    if check and done.returncode != 0:
-        raise Refused(f"{command[0]}: {(done.stderr or done.stdout).strip()}")
-    return done.stdout
-
-
-def rex(method, args):
-    return json.loads(run("rex", "-S", os.environ["REX_SOCKET"], "--autostart=false", "api", "call", method, json.dumps(args)))
-
-
-def dispatch(lua):
-    run("hyprctl", "dispatch", lua)
-
-
-def asked(what):
-    return json.loads(run("hyprctl", what, "-j"))
-
-
-def windows():
-    return [c for c in asked("clients") if c["class"].startswith(CLASS)]
-
-
-def block_of(window):
-    return "block:" + window["class"].removeprefix(CLASS)
-
-
-def signal(name):
-    run("pkill", f"-{name}", "-x", TERM, check=False)
-
-
-def wait(check, what, secs=RESET_SECS):
-    deadline = time.monotonic() + secs
-    while not check():
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"timed out waiting for {what}")
-        time.sleep(POLL_SECS)
-
-
-def sessions():
-    return rex("session.list", {})["sessions"]
+FONT_KEYS = {"bigger": "ctrl+equal", "smaller": "ctrl+minus", "usual": "ctrl+0"}
+SCROLL_KEYS = {"up": "shift+pageup", "down": "shift+pagedown", "top": "shift+home", "bottom": "shift+end"}
+STEP_KEYS = {"older": "enter", "newer": "shift+enter", "up": "up", "down": "down"}
+USUAL_SCALE = 1
+# Its own exit, and an end that was asked for.
+FINE = {0, 128 + signal.SIGKILL}
 
 
 class Doubles:
@@ -94,7 +58,7 @@ class Doubles:
     close it before anyone looks."""
 
     def __init__(self):
-        self.open = {w["address"].removeprefix("0x"): w["class"] for w in windows()}
+        self.open = {w["address"].removeprefix("0x"): w["class"] for w in desk.windows()}
         self.found = []
         self.events = socket.socket(socket.AF_UNIX)
         [path] = glob.glob(os.environ["XDG_RUNTIME_DIR"] + "/hypr/*/.socket2.sock")
@@ -104,16 +68,46 @@ class Doubles:
     def follow(self):
         for line in self.events.makefile(errors="replace"):
             event, _, data = line.strip().partition(">>")
-            if event in ("openwindow", "closewindow"):
-                log(f"{time.monotonic():.1f} {event} {data}")
             if event == "closewindow":
                 self.open.pop(data, None)
             if event != "openwindow":
                 continue
             address, _, name, _ = data.split(",", 3)
-            if name.startswith(CLASS) and name in self.open.values():
+            if name.startswith(desk.CLASS) and name in self.open.values():
                 self.found.append(name)
             self.open[address] = name
+
+
+class Tail:
+    """The new lines of a file that others write to."""
+
+    def __init__(self, path):
+        self.path = path
+        self.read()
+
+    def read(self):
+        try:
+            with open(self.path, errors="replace") as file:
+                lines = file.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        new = lines[getattr(self, "seen", 0) :]
+        self.seen = len(lines)
+        return new
+
+
+class Pane:
+    def __init__(self, number):
+        self.number = number
+        # What runs in the shell until Ctrl+C.
+        self.program = None
+        # What has the keyboard instead of that.
+        self.mode = None
+        # What a new window wouldn't show.
+        self.scrolled = False
+        self.selected = False
+        self.resized = False
+        self.marks = set()
 
 
 class Panes:
@@ -121,127 +115,142 @@ class Panes:
         self.reset()
         self.doubles = Doubles()
         # Panes are told apart by when they were first seen: Rex's IDs differ in each run.
-        self.blocks = []
-        # What has the keyboard in a pane, other than its program.
-        self.modes = {}
+        self.known = {}
         self.typed = []
         self.crashes = []
-        # How many windows each process had.
-        self.held = {}
+        self.copied = []
+        self.redrawn = []
+        self.opened = []
+        self.clicked_links = 0
         self.thaw = None
-        self.journal = self.journal_end()
+        self.said = Tail(desk.SAID)
+        self.ended = Tail(desk.ENDED)
+        self.opens = Tail(OPENED)
+        self.hands = desk.Hands()
 
     def reset(self):
         """A session with two panes, and nothing else."""
-        signal("CONT")
-        run("systemctl", "--user", "kill", "--kill-whom=main", "-s", "CONT", "rex-server")
-        for old in sessions():
+        desk.signal_terms(signal.SIGCONT)
+        desk.signal_rex("CONT")
+        if desk.scale() != USUAL_SCALE:
+            desk.set_scale(USUAL_SCALE)
+        for old in self.sessions():
             rex("session.destroy", {"session_id": old["session_id"]})
         try:
-            wait(lambda: not windows(), "the old windows to close", SETTLE_SECS)
+            wait(lambda: not desk.windows(), "the old windows to close", SETTLE_SECS)
         except TimeoutError:
             log("killing what an earlier run left")
-            signal("KILL")
-            wait(lambda: not windows(), "the killed windows to go")
+            desk.signal_terms(signal.SIGKILL)
+            wait(lambda: not desk.windows(), "the killed windows to go", RESET_SECS)
 
         rex("session.create", {"label": LABEL, "initial_windows": [{"layout": PAIR}]})
-        self.session = next(s["session_id"] for s in sessions() if s["label"] == LABEL)
+        self.session = next(s["session_id"] for s in self.sessions() if s["label"] == LABEL)
+        wait(lambda: self.tries("rextile", "show", LABEL), "the daemon to know the session", RESET_SECS)
+        wait(lambda: len(desk.windows()) == 2 and self.focused_block(), "two windows", RESET_SECS)
 
-        def shows():
-            try:
-                run("rextile", "show", LABEL)
-            except Refused:
-                return False
-            return True
+    def sessions(self):
+        return rex("session.list", {})["sessions"]
 
-        wait(shows, "the daemon to know the session")
-        wait(lambda: len(windows()) == 2 and self.focused_block(), "two windows")
+    def tries(self, *command):
+        try:
+            run(*command)
+        except Refused:
+            return False
+        return True
 
-    def journal_end(self):
-        entries = run("journalctl", "-n1", "-o", "json").splitlines()
-        return json.loads(entries[0])["__CURSOR"]
+    # What there is to see.
 
     def focused_block(self):
-        active = asked("activewindow")
-        return block_of(active) if active.get("class", "").startswith(CLASS) else None
+        active = desk.asked("activewindow")
+        return desk.block_of(active) if active.get("class", "").startswith(desk.CLASS) else None
 
-    def number(self, block):
-        if block not in self.blocks:
-            self.blocks.append(block)
-        return self.blocks.index(block)
+    def pane(self, block):
+        return self.known.setdefault(block, Pane(len(self.known)))
+
+    def block(self, number):
+        return next(block for block, pane in self.known.items() if pane.number == number)
 
     def layout(self):
         """The blocks Rex has in the session, in the order of its layout."""
         view = rex("session.view", {"session_id": self.session})
         layers = [layer for window in view["windows"] for layer in window["layers"]]
-        return [block["block_id"] for layer in layers for block in layer["blocks"]]
+        return [
+            (block["block_id"], layer["kind"], layer.get("state") == "minimized")
+            for layer in layers
+            for block in layer["blocks"]
+        ]
 
     def of_block(self, block, method, args={}):
-        return rex(
-            "block.method",
-            {"session_id": self.session, "block_id": block, "method": method, "args": args},
-        )
+        ids = {"session_id": self.session, "block_id": block}
+        return rex("block.method", ids | {"method": method, "args": args})
 
-    def pane(self, block, shown):
+    def text(self, block):
+        return self.of_block(block, "format", {"unwrap": True})["content"]
+
+    def seen(self, block, kind, minimized, shown):
         size = LOOKERS.submit(self.of_block, block, "size")
-        text = json.dumps(self.of_block(block, "format", {"unwrap": True}))
+        text = self.text(block)
         size = size.result()
-        mine = [window for window in shown if block_of(window) == block]
+        pane = self.known[block]
+        # They may scroll away later, or be cleared.
+        pane.marks |= {int(mark) for mark in MARK.findall(text)}
+        mine = [window for window in shown if desk.block_of(window) == block]
         return {
-            "pane": self.number(block),
+            "pane": pane.number,
+            "kind": kind,
+            "minimized": minimized,
             "windows": len(mine),
             "columns": size["columns"],
             "rows": size["rows"],
             "cell": [size.get("cell_width_px"), size.get("cell_height_px")],
             "window": mine[0]["size"] if mine else None,
-            "marks": sorted({int(mark) for mark in MARK.findall(text)}),
-            "mode": self.modes.get(block),
+            "marks": sorted(pane.marks),
+            "program": pane.program,
+            "mode": pane.mode,
         }
 
     def look(self):
-        asked = [LOOKERS.submit(ask) for ask in (windows, self.layout, self.focused_block)]
-        shown, blocks, focused = (answer.result() for answer in asked)
-        self.note_ended(shown)
+        asks = (desk.windows, self.layout, self.focused_block, desk.scale)
+        shown, layout, focused, scale = (a.result() for a in [LOOKERS.submit(ask) for ask in asks])
+        blocks = [block for block, _, _ in layout]
         # In order: a pane gets its number here.
         for block in blocks:
-            self.number(block)
+            self.pane(block)
         # Not by LOOKERS, whose threads each pane needs.
-        with ThreadPoolExecutor(max(len(blocks), 1)) as panes:
-            seen = list(panes.map(lambda block: self.pane(block, shown), blocks))
+        with ThreadPoolExecutor(max(len(blocks), 1)) as each:
+            panes = list(each.map(lambda one: self.seen(*one, shown), layout))
+        self.note_ends()
+        self.opened += self.opens.read()
         return {
-            "panes": seen,
-            "strays": sorted({w["class"] for w in shown if block_of(w) not in blocks}),
-            "focused": self.number(focused) if focused in blocks else None,
+            "panes": panes,
+            "strays": sorted({w["class"] for w in shown if desk.block_of(w) not in blocks}),
+            "focused": self.pane(focused).number if focused in blocks else None,
             "frozen": self.is_frozen(),
+            "scale": scale,
             "typed": self.typed,
             "crashes": self.crashes,
             "doubles": list(self.doubles.found),
+            "copied": self.copied,
+            "redrawn": self.redrawn,
+            "clicked_links": self.clicked_links,
+            "opened": self.opened,
         }
 
-    def note_ended(self, shown):
-        """An action closes one window at most: a process that had more has no reason to end."""
-        held = {}
-        for window in shown:
-            held[window["pid"]] = held.get(window["pid"], 0) + 1
-        for pid, count in self.held.items():
-            if count > 1 and not os.path.exists(f"/proc/{pid}"):
-                self.crashes.append(f"a process ended with {count} windows")
-        self.held = held
-
-    def note_crashes(self):
-        entries = run("journalctl", "--after-cursor", self.journal, "-o", "cat", "-g", CRASH, check=False)
-        lines = [line for line in entries.splitlines() if "rextile" in line or "panicked" in line]
-        self.crashes.extend(lines)
-        self.journal = self.journal_end()
+    def note_ends(self):
+        self.crashes += [line for line in self.said.read() if "panicked at" in line]
+        for line in self.ended.read():
+            pid, status = map(int, line.split())
+            if status not in FINE:
+                self.crashes.append(f"{desk.TERM} ended with {status}")
 
     def settle(self):
         """What there is to see once it stops changing, and whether it did."""
         deadline = time.monotonic() + SETTLE_SECS
         last, calm = None, 0
         while calm < CALM_LOOKS and time.monotonic() < deadline:
-            time.sleep(POLL_SECS)
+            time.sleep(desk.POLL_SECS)
             try:
-                now = self.look()
+                now = json.dumps(self.look())
             except Refused as gone:
                 # A block that closed between two calls.
                 log(f"looking again: {gone}")
@@ -249,11 +258,12 @@ class Panes:
                 continue
             calm = calm + 1 if now == last else 1
             last = now
-        self.note_crashes()
-        return last or self.look(), calm >= CALM_LOOKS
+        return json.loads(last) if last else self.look(), calm >= CALM_LOOKS
 
     def is_frozen(self):
         return self.thaw is not None and self.thaw.is_alive()
+
+    # What the user does.
 
     def act(self, action):
         if isinstance(action, str):
@@ -261,63 +271,277 @@ class Panes:
         [(name, args)] = action.items()
         getattr(self, "do_" + name.lower())(**args)
 
-    def do_type(self):
-        mark = len(self.typed)
-        before = self.focused_block()
-        run("wtype", f": mark-{mark:04}x", "-k", "Return")
+    def focused(self):
+        block = self.focused_block()
+        if block not in self.known:
+            raise Refused("no pane has the focus")
+        return self.known[block]
+
+    def mark(self):
+        """A new text to type or paste, which tells where it goes."""
+        self.typed.append({"mark": len(self.typed), "pane": None})
+        return self.typed[-1], f": mark-{len(self.typed) - 1:04}x"
+
+    def went(self, typed, before):
+        """The mark is for the pane that had the focus all along; if it moved, either may have it."""
         after = self.focused_block()
-        # Rex or the daemon may move the focus meanwhile: either pane may have it then.
-        sure = before == after and before is not None
-        self.typed.append({"mark": mark, "pane": self.number(before) if sure else None})
+        if self.known.get(after) is before:
+            typed["pane"] = before.number
+        # Which shows the end of the text, and no selection.
+        before.scrolled = before.selected = False
+
+    def do_type(self):
+        pane = self.focused()
+        typed, text = self.mark()
+        self.hands.type(text + "\n")
+        self.went(typed, pane)
 
     def do_focus(self, pane):
-        block = self.blocks[pane]
-        dispatch(f'hl.dsp.focus({{ window = "class:{CLASS}{block.removeprefix("block:")}" }})')
+        desk.dispatch(f'hl.dsp.focus({{ window = "class:{desk.class_of(self.block(pane))}" }})')
 
     def do_split(self, side):
         run("rextile", "split", side)
 
     def do_close(self):
-        block = self.focused_block()
         run("rextile", "close")
-        self.modes.pop(block, None)
 
     def do_undo(self):
         run("rextile", "undo-close")
 
     def do_border(self, to):
-        dispatch(f'hl.dsp.layout("resize {to} 0.1")')
+        desk.dispatch(f'hl.dsp.layout("resize {to} 0.1")')
+
+    def do_float(self):
+        run("rextile", "float")
+
+    def do_zoom(self):
+        run("rextile", "zoom")
+
+    def do_minimize(self):
+        run("rextile", "minimize")
+
+    def do_restore(self):
+        run("rextile", "restore")
+
+    def do_toggle(self):
+        run("rextile", "toggle")
+
+    def do_scale(self, to):
+        desk.set_scale(to)
 
     def do_font(self, to):
-        run("wtype", "-M", "ctrl", "-k", FONT_KEYS[to], "-m", "ctrl")
+        self.focused().resized = to != "usual"
+        self.hands.press(FONT_KEYS[to])
+
+    def do_run(self, program, pane):
+        """In a shell, whatever was typed there before."""
+        block = self.block(pane)
+        self.of_block(block, "write", {"data": f"\x15sh {PROGRAMS} {program}\r"})
+        if program in STAYING:
+            self.known[block].program = program
+
+    def do_quit(self):
+        pane = self.focused()
+        self.hands.press("ctrl+c")
+        pane.program = None
+        pane.scrolled = pane.selected = False
 
     def do_copy(self):
-        block = self.focused_block()
+        pane = self.focused()
         run("rextile", "copy-mode")
-        self.modes[block] = COPY
+        pane.mode = COPY
+        pane.selected = False
+
+    def do_keys(self, keys):
+        """In copy mode, each a chord, or a text after a colon."""
+        for key in keys.split(" "):
+            self.hands.type(key[1:]) if key[0] == ":" else self.hands.press(key)
+
+    def do_yank(self, key):
+        pane = self.focused()
+        self.take_copy(pane, key)
+        pane.mode = None
+
+    def do_copyout(self):
+        self.take_copy(self.focused(), "ctrl+shift+c")
+
+    def take_copy(self, pane, key):
+        """Copied text must be the pane's."""
+        nothing = "nothing copied"
+        desk.copy(nothing)
+        block = self.block(pane.number)
+        before = self.text(block)
+        self.hands.press(key)
+        time.sleep(BEAT_SECS)
+        text = desk.copied()
+        if text == nothing:
+            return
+        bare = lambda text: "".join(text.split())
+        there = bare(before) + bare(self.text(block))
+        missing = [line for line in text.splitlines() if bare(line) not in there]
+        self.copied.append({"pane": pane.number, "size": len(text), "missing": missing[:3]})
 
     def do_search(self):
-        block = self.focused_block()
-        run("wtype", *CTRL_SHIFT, "-k", "f", "-m", "shift", "-m", "ctrl")
-        self.modes[block] = SEARCH
+        pane = self.focused()
+        self.hands.press("ctrl+shift+f")
+        pane.mode = SEARCH
+
+    def do_find(self, text):
+        self.hands.type(text)
+        self.focused().scrolled = True
+
+    def do_step(self, to):
+        self.hands.press(STEP_KEYS[to])
 
     def do_escape(self):
-        block = self.focused_block()
-        run("wtype", "-k", "Escape")
-        self.modes.pop(block, None)
+        pane = self.focused()
+        if pane.mode == CONFIRM:
+            self.pasted["pane"] = NOWHERE
+        self.hands.press("escape")
+        pane.mode = None
+
+    def do_scroll(self, to):
+        self.focused().scrolled = to != "bottom"
+        self.hands.press(SCROLL_KEYS[to])
+
+    def in_view(self):
+        """Where each pane on screen is, and those that another covers a part of."""
+        tab = desk.asked("monitors")[0]["specialWorkspace"]["name"]
+        shown = [w for w in desk.windows() if w["workspace"]["name"] == tab]
+        areas = {desk.block_of(w): (*w["at"], *w["size"]) for w in shown}
+
+        def is_covered(block):
+            left, top, width, height = areas[block]
+            return any(
+                left < x + w and x < left + width and top < y + h and y < top + height
+                for other, (x, y, w, h) in areas.items()
+                if other != block
+            )
+
+        return areas, {block for block in areas if is_covered(block)}
+
+    def spot(self, pane, x, y):
+        """A place in a pane's window, in percent."""
+        areas, covered = self.in_view()
+        block = self.block(pane)
+        if block not in areas or block in covered and block != self.focused_block():
+            raise Refused("it is out of reach")
+        left, top, width, height = areas[block]
+        return left + (width - 1) * x / 100, top + (height - 1) * y / 100
+
+    def do_wheel(self, pane, x, y, lines, up):
+        self.hands.move(*self.spot(pane, x, y))
+        self.hands.wheel(lines if up else -lines)
+        self.known[self.block(pane)].scrolled = True
+
+    def do_click(self, pane, x, y, button, times):
+        self.hands.click(self.spot(pane, x, y), button, times)
+        # Two clicks take a word, three a line.
+        self.known[self.block(pane)].selected = times > 1
+
+    def do_drag(self, pane, x, y, to_x, to_y):
+        self.hands.drag(self.spot(pane, x, y), self.spot(pane, to_x, to_y))
+        self.known[self.block(pane)].selected = True
+
+    def do_link(self, held):
+        """Click on the link on the focused pane's screen."""
+        pane = self.focused()
+        block = self.block(pane.number)
+        size = self.of_block(block, "size")
+        area = {"from": {"tag": "active", "x": 0, "y": 0}}
+        lines = self.of_block(block, "format", {"area": area})["content"].split("\n")
+        rows = [row for row, line in enumerate(lines) if LINK in line]
+        if pane.scrolled or not rows:
+            raise Refused("no link in view")
+        column = lines[rows[-1]].index(LINK) + len(LINK) / 2
+        at = self.spot(pane.number, 100 * column / size["columns"], 100 * (rows[-1] + 0.5) / size["rows"])
+        self.hands.click(at, held=["ctrl"] if held else [])
+        self.clicked_links += held
+
+    def do_paste(self, lines, primary):
+        pane = self.focused()
+        typed, text = self.mark()
+        desk.copy("\n".join([text] * lines), primary)
+        self.hands.press("shift+insert" if primary else "ctrl+shift+v")
+        # A program that doesn't expect pastes could run a line at once: the window asks first.
+        if pane.program == "cat" and lines > 1:
+            self.pasted = typed
+            pane.mode = CONFIRM
+            return
+        time.sleep(BEAT_SECS)
+        self.went(typed, pane)
+
+    def do_confirm(self):
+        pane = self.focused()
+        self.hands.press("enter")
+        pane.mode = None
+        self.went(self.pasted, pane)
+
+    def do_reopen(self):
+        """A pane looks the same in a new window: it had drawn what Rex has."""
+        time.sleep(BEAT_SECS)
+        focused = self.focused_block()
+        before = self.pictures()
+        self.do_kill()
+        wait(self.all_open, "the windows to open again", RESET_SECS)
+        if focused:
+            self.do_focus(self.pane(focused).number)
+        self.settle()
+
+        for number, old in before.items():
+            deadline = time.monotonic() + SETTLE_SECS
+            while (new := self.pictures().get(number)) != old and time.monotonic() < deadline:
+                time.sleep(BEAT_SECS)
+            if new is None:
+                continue
+            self.redrawn.append({"pane": number, "same": new == old})
+            if new == old:
+                continue
+            os.makedirs(ODD, exist_ok=True)
+            for name, image in (("before", old), ("after", new)):
+                at = f"{ODD}/run{os.environ.get('BOMBADIL_RUN_ID', '')}-{len(self.redrawn)}-{name}.png"
+                with open(at, "wb") as file:
+                    file.write(image)
+
+    def all_open(self):
+        shown = {desk.block_of(window) for window in desk.windows()}
+        return shown >= {block for block, _, _ in self.layout()}
+
+    def pictures(self):
+        """Of the panes that a new window would show the same way, by number."""
+        areas, covered = self.in_view()
+
+        def is_plain(block):
+            pane = self.known.get(block)
+            changed = pane is None or pane.scrolled or pane.selected or pane.resized
+            return not changed and pane.mode is None and pane.program != "busy"
+
+        plain = [block for block in areas if is_plain(block) and block not in covered]
+        return {self.known[block].number: desk.picture(areas[block]) for block in plain}
+
+    def do_kill(self):
+        """The panes run on in Rex, and open again."""
+        desk.signal_terms(signal.SIGKILL)
+        for pane in self.known.values():
+            pane.scrolled = pane.selected = pane.resized = False
+            pane.mode = None
+
+    def do_restart(self):
+        """The daemon's, as after an update."""
+        run("systemctl", "--user", "reset-failed", "rextile", check=False)
+        run("systemctl", "--user", "restart", "rextile")
 
     def do_freeze(self, secs):
         """As when the machine is too busy for it. The next actions go on meanwhile."""
-        signal("STOP")
-        self.thaw = threading.Timer(secs, signal, ["CONT"])
+        desk.signal_terms(signal.SIGSTOP)
+        self.thaw = threading.Timer(secs, desk.signal_terms, [signal.SIGCONT])
         self.thaw.start()
 
     def do_stall(self, secs):
         """Rex doesn't answer, as when the network goes."""
-        kill = ("systemctl", "--user", "kill", "--kill-whom=main", "-s")
-        run(*kill, "STOP", "rex-server")
+        desk.signal_rex("STOP")
         time.sleep(secs)
-        run(*kill, "CONT", "rex-server")
+        desk.signal_rex("CONT")
 
     def do_wait(self):
         time.sleep(1)
@@ -330,7 +554,7 @@ def send(message, blob=b""):
 
 def tell(panes, refusal=None, at_once=False):
     state, settled = (panes.look(), True) if at_once else panes.settle()
-    picture = subprocess.run(["grim", "-"], capture_output=True).stdout
+    picture = desk.picture()
     message = {"type": "state", "state": state, "settled": settled}
     if refusal:
         message["not_applied"] = refusal
@@ -362,7 +586,7 @@ def main():
 
     if panes.thaw:
         panes.thaw.cancel()
-    signal("CONT")
+    desk.signal_terms(signal.SIGCONT)
 
 
 main()

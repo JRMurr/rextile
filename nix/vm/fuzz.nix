@@ -5,6 +5,8 @@
   rex,
   module,
   bombadil,
+  # The package of rextile-term.
+  term,
 }:
 let
   base = import ./base.nix {
@@ -17,6 +19,18 @@ let
   '';
 
   user = "alice";
+  steadyCursor = pkgs.writeText "ghostty-config" "cursor-style-blink = false";
+  python = pkgs.python3.withPackages (ps: [ ps.evdev ]);
+
+  # rextile-term, writing down what it says and how it ends. Its options come from the module.
+  watched =
+    term:
+    pkgs.writeShellScriptBin "rextile-term" ''
+      ${pkgs.lib.getExe' term "rextile-term"} "$@" 2>> /tmp/term/said &
+      pid=$!
+      wait $pid
+      echo "$pid $?" >> /tmp/term/ended
+    '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-fuzz";
@@ -25,21 +39,22 @@ pkgs.testers.runNixOSTest {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
+      term.package = watched term;
       settings = {
         server = base.rexSocket;
         # Past it the daemon launches a pane again, which a busy host alone can bring about.
         spawn_timeout_secs = 60;
       };
     };
-    # Tells of crashes in the journal, which the driver reads.
-    systemd.coredump.enable = true;
-    users.users.${user}.extraGroups = [ "systemd-journal" ];
+    # For the driver's keyboard and mouse.
+    hardware.uinput.enable = true;
+    users.users.${user}.extraGroups = [ "uinput" ];
     environment.systemPackages = [
       bombadilBin
       pkgs.grim
       pkgs.procps
-      pkgs.python3
-      pkgs.wtype
+      python
+      pkgs.wl-clipboard
     ];
   };
 
@@ -55,7 +70,8 @@ pkgs.testers.runNixOSTest {
 
     start_session()
     wait_for_daemon()
-    machine.succeed("as-user mkdir -p /tmp/traces")
+    machine.succeed("as-user mkdir -p /tmp/traces /tmp/term /home/alice/.config/ghostty")
+    machine.succeed("as-user cp ${steadyCursor} /home/alice/.config/ghostty/config")
     if TRACE:
         machine.copy_from_host(TRACE, "/tmp/earlier.bin")
         machine.succeed("chmod a+r /tmp/earlier.bin")

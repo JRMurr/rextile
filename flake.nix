@@ -125,6 +125,7 @@
         # Not a check, which `dev vm` would run too.
         packages.vm-fuzz = import ./nix/vm/fuzz.nix {
           inherit pkgs bombadil;
+          inherit (rustAttrs) term;
           rex = rex.packages.${system}.rex;
           module = self.nixosModules.default;
         };

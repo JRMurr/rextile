@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Has Bombadil do random things to rextile-term in a VM: scripts/fuzz [5m], or with the trace of an
+# earlier run, scripts/fuzz reproduce|shrink TRACE. Ends with 1 if a property was violated.
+set -euo pipefail
+
+OUT=$PWD/target/dev-fuzz
+# Where nix/vm/fuzz.nix puts the trace it is given.
+EARLIER=/tmp/earlier.bin
+RUN_TIME=60s
+
+case ${1:-5m} in
+  reproduce) args="test --reproduce $EARLIER" ;;
+  shrink) args="shrink --trace $EARLIER" ;;
+  *) args="fuzz --time-limit-run $RUN_TIME --time-limit-fuzz ${1:-5m}" ;;
+esac
+
+trace=
+if [[ ${1:-} == reproduce || ${1:-} == shrink ]]; then
+  trace=$(realpath "${2:?usage: scripts/fuzz $1 TRACE}")
+fi
+
+mkdir -p "$OUT"
+nix build .#vm-fuzz.driver -o "$OUT/driver"
+state=$(mktemp -d)
+trap 'rm -rf "$state"' EXIT
+
+# Without a display, QEMU opens no window.
+failed=0
+env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$state" FUZZ_ARGS="$args" FUZZ_TRACE="$trace" \
+  "$OUT/driver/bin/nixos-test-driver" -o "$OUT" > "$OUT/vm.log" 2>&1 || failed=1
+
+if [[ ! -e $OUT/traces/log ]]; then
+  tail -n 40 "$OUT/vm.log"
+  exit 1
+fi
+# Without Bombadil's table, which it draws again and again.
+grep -avE 'Worker  Run|^ *0  |^$' "$OUT/traces/log"
+echo "traces, and pictures of what looked odd: $OUT/traces"
+exit "$failed"
