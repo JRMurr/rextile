@@ -48,3 +48,5 @@ tokio = "1.54.2"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-tungstenite = "0.30.0"
 uuid = { version = "1", features = ["v4"] }
+# Without `tokio`: rextile-term, built together with it, has no such runtime where gpui uses this.
+zbus = { version = "6.8.0", default-features = false, features = ["default-rt", "proxy"] }

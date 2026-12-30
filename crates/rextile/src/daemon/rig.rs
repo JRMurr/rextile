@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
-use super::{Launcher, TICK, last::Last, run_in};
+use super::{
+    Around, Launcher, TICK,
+    last::Last,
+    notify::{Desk, Notifier},
+    run_in,
+};
 use crate::model::Programs;
 use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, moment, scratch, view};
 use rextile_pane::ipc::{Request, send};
@@ -67,6 +72,8 @@ pub struct Rig {
     pub clock: Option<Clock>,
     /// How many windows the user closed.
     pub quits: usize,
+    /// In place of the notification server.
+    pub desk: Desk,
     endpoint: String,
     launcher: Launcher,
     dir: PathBuf,
@@ -103,12 +110,13 @@ impl Rig {
             spawn_timeout: SPAWN_TIMEOUT,
             programs: Arc::new(programs),
         };
-        let daemon = run(&wm, &endpoint, &launcher, &dir);
+        let (daemon, desk) = run(&wm, &endpoint, &launcher, &dir);
         Self {
             daemon,
             wm,
             clock: None,
             quits: 0,
+            desk,
             endpoint,
             launcher,
             dir,
@@ -120,7 +128,7 @@ impl Rig {
         self.daemon.abort();
         let _ = (&mut self.daemon).await;
         std::fs::remove_file(rextile_pane::ipc::socket().unwrap()).unwrap();
-        self.daemon = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
+        (self.daemon, self.desk) = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
     }
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
@@ -144,17 +152,23 @@ fn run(
     endpoint: &str,
     launcher: &Launcher,
     dir: &Path,
-) -> JoinHandle<anyhow::Result<()>> {
+) -> (JoinHandle<anyhow::Result<()>>, Desk) {
+    let (notifier, desk) = Notifier::new();
     let listener = UnixListener::bind(rextile_pane::ipc::socket().unwrap()).unwrap();
-    tokio::spawn(run_in(
-        Arc::new(wm.clone()),
+    let around = Around {
+        wm: Arc::new(wm.clone()),
+        last: Last::read(dir.join("last-tab")),
+        notifier,
+        listener,
+    };
+    let daemon = tokio::spawn(run_in(
+        around,
         endpoint.into(),
         launcher.clone(),
         None,
         PICKER.into(),
-        Last::read(dir.join("last-tab")),
-        listener,
-    ))
+    ));
+    (daemon, desk)
 }
 
 /// The answers of a Rex holding one session with one tab of one block.
