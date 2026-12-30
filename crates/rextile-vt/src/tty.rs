@@ -1,14 +1,11 @@
-//! The local terminal the pane draws in.
+//! The local terminal that a prompt draws in.
 
 use std::io::Write;
 
 use anyhow::Result;
 
-/// Puts back what a remote program may have left set: main screen, plain style, visible cursor,
-/// no mouse reporting, no bracketed paste, normal cursor and keypad keys, no Kitty keyboard flags,
-/// no drags.
-const RESTORE: &[u8] = b"\x1b[?1049l\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\
-\x1b[?2004l\x1b[?1l\x1b>\x1b[<8u\x1b]72;t=o:x=2\x1b\\\x1b]72;t=A\x1b\\\r\n";
+/// Back to the main screen, in plain style, with the cursor visible and pastes unmarked.
+const RESTORE: &[u8] = b"\x1b[?1049l\x1b[0m\x1b[?25h\x1b[?2004l\r\n";
 
 /// Raw mode for as long as this lives, including through a panic.
 pub struct RawMode;
@@ -38,14 +35,4 @@ impl Drop for RawMode {
 /// Columns and rows.
 pub fn size() -> Result<(u16, u16)> {
     Ok(crossterm::terminal::size()?)
-}
-
-/// The width and height of a cell in pixels, if the terminal tells.
-pub fn cell() -> Option<(u32, u32)> {
-    let size = crossterm::terminal::window_size().ok()?;
-    let cell = (
-        size.width.checked_div(size.columns)?,
-        size.height.checked_div(size.rows)?,
-    );
-    (cell.0 > 0 && cell.1 > 0).then(|| (cell.0.into(), cell.1.into()))
 }

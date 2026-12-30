@@ -6,7 +6,6 @@ mod docs;
 mod events;
 mod listing;
 mod menu;
-mod pane;
 mod prompt;
 mod status;
 
@@ -19,13 +18,12 @@ use clap::{Parser, Subcommand};
 
 use config::Config;
 use listing::ForwardEntry;
-use rex_client::{Server, control::Block};
 use rextile_pane::ipc::{
     self, MoveTab, Native, NewHost, NewSession, Open, Place, Rename, Request, RunAction,
     SendWindow, Side,
 };
 use rextile_pane::operate;
-use rextile_vt::{input, queries, screen, title, tty};
+use rextile_vt::{title, tty};
 #[cfg(test)]
 use rextile_wm::testing;
 use rextile_wm::{changes, model, wm};
@@ -187,21 +185,11 @@ enum Command {
     RemoveHost { label: String },
     /// Pick a session or an action in rofi, or the configured picker.
     Menu,
-    /// Show one terminal block in this terminal, taking ownership of it.
-    Pane {
-        /// Where the block's server listens, in the order to try; default `--server`.
-        #[arg(long = "endpoint")]
-        endpoints: Vec<String>,
-        /// Session ID, such as `session:<uuid>`.
-        session: String,
-        /// Block ID, such as `block:<uuid>`.
-        block: String,
-    },
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // Exit now: the runtime would otherwise wait on stdin's blocking read.
+    // Exit now: the runtime would otherwise wait on blocking calls, such as a name lookup.
     match run(Cli::parse()).await {
         Ok(()) => std::process::exit(0),
         Err(err) => {
@@ -279,20 +267,6 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Menu => {
             let mut picker = menu::Picker::find(cli.config.as_deref()).await?;
             return menu::run(&mut picker).await;
-        }
-        Command::Pane {
-            endpoints,
-            session,
-            block,
-        } => {
-            let server = if endpoints.is_empty() {
-                Server::parse(&settings(cli.server, cli.config)?.0)
-            } else {
-                Server::any(endpoints.iter().map(String::as_str))
-            };
-            return pane::run(server, Block { session, id: block })
-                .await
-                .map(drop);
         }
         Command::Daemon => {
             let (endpoint, config) = settings(cli.server, cli.config)?;

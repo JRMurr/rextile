@@ -5,8 +5,18 @@ use std::sync::{
 };
 
 use rex_fake::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
-use rextile_vt::theme::settings;
-use tokio::time::timeout;
+use rextile_vt::{
+    arrival::Arrival,
+    copying::{Copying, Done, Kind, Move, Operation, To},
+    grid::Grid,
+    theme::settings,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    sync::broadcast,
+    time::timeout,
+};
 
 use super::*;
 
@@ -384,6 +394,33 @@ async fn real_rex(dir: &Path) -> (tokio::process::Child, String, Control) {
     (rex, endpoint, control)
 }
 
+/// The block of a new session that runs `script`.
+async fn running(endpoint: &str, control: &Control, script: &str) -> Block {
+    let new = tokio::process::Command::new("rex")
+        .args(["-S", endpoint, "new", "--shell=none", "--", "sh", "-c"])
+        .arg(script)
+        .output()
+        .await
+        .unwrap();
+    let session = String::from_utf8(new.stdout).unwrap().trim().to_string();
+    let attach = json!({"session_id": session});
+    control
+        .call::<Value>("session.attach", attach)
+        .await
+        .unwrap();
+    let view: Value = control
+        .call("session.view", json!({"session_id": session}))
+        .await
+        .unwrap();
+    Block {
+        id: view["windows"][0]["focused_block_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no block in {view}"))
+            .into(),
+        session,
+    }
+}
+
 /// Drops go to Rex's own viewer here. It is told that it is on another machine, so it must ask for
 /// the file.
 #[tokio::test]
@@ -456,29 +493,7 @@ async fn rex_pastes_the_path_of_an_image() {
     let typed = dir.join("typed");
     let path = typed.display();
     let script = format!("stty raw -echo; printf '\\033[?2004h'; exec cat > {path}");
-    let new = tokio::process::Command::new("rex")
-        .args(["-S", &endpoint, "new", "--shell=none", "--", "sh", "-c"])
-        .arg(script)
-        .output()
-        .await
-        .unwrap();
-    let session = String::from_utf8(new.stdout).unwrap().trim().to_string();
-    let attach = json!({"session_id": session});
-    control
-        .call::<Value>("session.attach", attach)
-        .await
-        .unwrap();
-    let view: Value = control
-        .call("session.view", json!({"session_id": session}))
-        .await
-        .unwrap();
-    let block = Block {
-        id: view["windows"][0]["focused_block_id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no block in {view}"))
-            .into(),
-        session,
-    };
+    let block = running(&endpoint, &control, &script).await;
     let started = async {
         while !typed.exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -620,4 +635,262 @@ async fn a_block_here_is_sent_what_it_wants_of_a_drop() {
     let sent = async { while next(&mut ends).await != Update::Said("plan.txt sent".into()) {} };
     timeout(PATIENCE, sent).await.expect("the file to be sent");
     assert_eq!(&taken.recv().unwrap()[TAR_BLOCK..][..5], b"plan\0");
+}
+
+/// What a network does with what Rex sends over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Network {
+    Up,
+    /// Rex can't tell that what it sends is lost.
+    Losing,
+}
+
+/// Stands between a link and Rex, as the network does.
+struct Between {
+    endpoint: String,
+    network: watch::Sender<Network>,
+    cuts: broadcast::Sender<()>,
+}
+
+impl Between {
+    /// To the [`real_rex`] in `dir`.
+    fn start(dir: &Path) -> Self {
+        let path = dir.join("network.sock");
+        let endpoint = format!("unix://{}", path.display());
+        let (listener, server) = (UnixListener::bind(path).unwrap(), dir.join("rex.sock"));
+        let (network, state) = watch::channel(Network::Up);
+        let (cuts, _) = broadcast::channel(1);
+        let cut = cuts.clone();
+        tokio::spawn(async move {
+            while let Ok((link, _)) = listener.accept().await {
+                let rex = UnixStream::connect(&server).await.unwrap();
+                let (state, mut cut) = (state.clone(), cut.subscribe());
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = carry(link, rex, state) => {}
+                        _ = cut.recv() => {}
+                    }
+                });
+            }
+        });
+        Self {
+            endpoint,
+            network,
+            cuts,
+        }
+    }
+
+    /// Ends every connection.
+    fn cut(&self) {
+        self.cuts.send(()).unwrap();
+    }
+}
+
+/// Until either end closes.
+async fn carry(link: UnixStream, rex: UnixStream, network: watch::Receiver<Network>) {
+    let (mut from_link, mut to_link) = link.into_split();
+    let (mut from_rex, mut to_rex) = rex.into_split();
+    let out = async {
+        let _ = tokio::io::copy(&mut from_link, &mut to_rex).await;
+    };
+    let back = async {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = from_rex.read(&mut buffer).await {
+            if *network.borrow() == Network::Losing {
+                continue;
+            }
+            if to_link.write_all(&buffer[..read]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = out => {}
+        () = back => {}
+    }
+}
+
+/// What a window makes of its link.
+#[derive(Default)]
+struct Shown {
+    /// How many streams were started, not resumed.
+    started: usize,
+    drops: usize,
+    arrival: Arrival,
+    grid: Option<Grid>,
+}
+
+impl Shown {
+    fn take(&mut self, update: Update) {
+        match update {
+            Update::Started { .. } => {
+                self.started += 1;
+                self.arrival = Arrival::default();
+                self.grid = None;
+            }
+            Update::Live(false) => self.drops += 1,
+            Update::Bytes(bytes) => self.show(&bytes),
+            _ => {}
+        }
+    }
+
+    /// Rex's messages do nothing on screen.
+    fn show(&mut self, bytes: &[u8]) {
+        if let Some(grid) = &mut self.grid {
+            grid.write(bytes);
+            return;
+        }
+        let open = |stream: &[u8]| Grid::open(stream, theme(""));
+        if let Some((mut grid, live)) = self.arrival.take(bytes, open).unwrap() {
+            grid.write(&live);
+            self.grid = Some(grid);
+        }
+    }
+
+    /// All of it, scrollback included.
+    fn text(&self) -> String {
+        let Some(grid) = &self.grid else {
+            return String::new();
+        };
+        let go = |to| {
+            Operation::Move(Move {
+                to,
+                count: None,
+                select: false,
+            })
+        };
+        let mut copying = Copying::new(grid).unwrap();
+        copying.perform(go(To::HistoryTop)).unwrap();
+        copying
+            .perform(Operation::Select { mode: Kind::Line })
+            .unwrap();
+        copying.perform(go(To::HistoryBottom)).unwrap();
+        match copying.perform(Operation::Yank).unwrap() {
+            Done::Copies(text) => text,
+            _ => String::new(),
+        }
+    }
+
+    /// Follow the link until this line is shown.
+    async fn has(&mut self, ends: &mut Ends, line: &str) {
+        /// Counting takes seconds, and many times that on a busy machine.
+        const COUNTING: Duration = Duration::from_secs(120);
+
+        let shown = async {
+            while !self.text().lines().any(|shown| shown == line) {
+                self.take(ends.updates.recv().await.expect("the link to keep running"));
+                while let Ok(update) = ends.updates.try_recv() {
+                    self.take(update);
+                }
+            }
+        };
+        timeout(COUNTING, shown).await.expect(line);
+    }
+
+    /// The numbers after each `counted-`.
+    fn counted(&self) -> Vec<u32> {
+        let text = self.text();
+        let numbers = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("counted-"));
+        numbers.map(|number| number.parse().unwrap()).collect()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs rex; the term-rex check runs it"]
+async fn dropped_connections_lose_nothing() {
+    const COUNT: u32 = 1000;
+
+    let dir = scratch("term-rex-drops");
+    let (_rex, endpoint, control) = real_rex(&dir).await;
+    let network = Between::start(&dir);
+    let go = dir.join("go");
+    // Counts to 100, and on once told to.
+    let script = format!(
+        "for i in $(seq {COUNT}); do echo counted-$i; sleep 0.005; \
+         until [ $i != 100 ] || [ -e {} ]; do sleep 0.02; done; done; \
+         echo all-counted; exec sleep 1000",
+        go.display()
+    );
+    let block = running(&endpoint, &control, &script).await;
+    let mut ends = follow(Server::parse(&network.endpoint), block, SIZE, theme(""));
+    let mut shown = Shown::default();
+    shown.has(&mut ends, "counted-100").await;
+    // For the link to have told Rex how far it is.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Dropped while quiet, the stream resumes: what is written while away follows, once.
+    let (started, drops) = (shown.started, shown.drops);
+    network.cut();
+    std::fs::write(go, "").unwrap();
+    shown.has(&mut ends, "counted-200").await;
+    assert!(shown.drops > drops, "the drop went unseen");
+    assert_eq!(shown.started, started, "started anew, not resumed");
+    let counted = shown.counted();
+    assert!(
+        counted.iter().copied().eq(1..=counted.len() as u32),
+        "{counted:?}"
+    );
+
+    // Dropped with output on its way, which Rex doesn't send again: a new stream has it all.
+    network.network.send(Network::Losing).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    network.cut();
+    network.network.send(Network::Up).unwrap();
+    shown.has(&mut ends, "all-counted").await;
+    assert!(shown.started > started, "resumed despite the loss");
+    let counted = shown.counted();
+    assert!(counted.iter().copied().eq(1..=COUNT), "{counted:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs rex; the term-rex check runs it"]
+async fn what_is_typed_while_a_tab_moves_arrives() {
+    const KEYS: usize = 150;
+    const MOVED_AT: usize = 50;
+
+    let dir = scratch("term-rex-moves");
+    let (_rex, endpoint, control) = real_rex(&dir).await;
+    let typed = dir.join("typed");
+    let script = format!("stty raw -echo; exec cat > {}", typed.display());
+    let block = running(&endpoint, &control, &script).await;
+    let destination = running(&endpoint, &control, "exec sleep 1000")
+        .await
+        .session;
+    let view: Value = control
+        .call("session.view", json!({"session_id": block.session}))
+        .await
+        .unwrap();
+    let transfer = json!({
+        "session_id": block.session,
+        "window_id": view["windows"][0]["window_id"],
+        "to_session_id": destination,
+    });
+
+    let mut ends = follow(Server::parse(&endpoint), block, SIZE, theme(""));
+    while next(&mut ends).await != Update::Live(true) {}
+    let mut moved = None;
+    let keys: String = ('a'..='z').cycle().take(KEYS).collect();
+    for (at, key) in keys.chars().enumerate() {
+        if at == MOVED_AT {
+            let (control, transfer) = (control.clone(), transfer.clone());
+            moved = Some(tokio::spawn(async move {
+                control
+                    .call::<Value>("session.transfer_window", transfer)
+                    .await
+            }));
+        }
+        ends.input.send(Input::Typed(key.into())).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    moved.unwrap().await.unwrap().unwrap();
+
+    let arrived = async {
+        while std::fs::read_to_string(&typed).unwrap_or_default().len() < KEYS {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let _ = timeout(PATIENCE, arrived).await;
+    assert_eq!(std::fs::read_to_string(&typed).unwrap(), keys);
 }

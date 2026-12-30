@@ -34,17 +34,8 @@ The daemon reads this file when it starts, and `rextile menu` uses the running d
 ## Programs for a type of pane
 
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
-`$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and
-`rextile pane "$REX_SESSION" "$REX_BLOCK"` draws it. On a host with several addresses,
-`$REX_SERVER` is the first.
+`$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it. On a host
+with several addresses, `$REX_SERVER` is the first.
 
 Quitting a program leaves its pane in Rex; it runs again when the tab is next shown. To close the
 pane as well, end with `rex block close "$REX_BLOCK"`.
-
-For example, Rex's file browser in [kitty](https://sw.kovidgoyal.net/kitty/), which can also drag
-files in and out of it:
-
-```toml
-[programs]
-"com.superlogical.fs.browser" = 'kitty --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'
-```

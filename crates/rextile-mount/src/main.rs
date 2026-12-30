@@ -1,5 +1,5 @@
 //! A read-only folder with files of another machine, copied here once something reads them. So
-//! `rextile pane` can start a drag of any size at once.
+//! `rextile-term` can start a drag of any size at once.
 //!
 //! The first line it prints is the folder's path. Any other line is what went wrong, or with
 //! `--progress` a [`Progress`]. The folder lasts while stdin is open, and then until nothing has used it for a while.

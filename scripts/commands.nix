@@ -102,33 +102,6 @@ in
     description = "run rextile from source";
   } ''cargo run --bin rextile -- "$@"'';
 
-  pane =
-    command "pane"
-      {
-        description = "show a throwaway-server block here: dev pane <session label or ID> [block]";
-      }
-      ''
-        api() { ${rex} -S "${devRexSocket}" --autostart=false api call "$@"; }
-        session=''${1:?usage: dev pane <session label or ID> [block]}
-        block=''${2:-}
-
-        if [[ $session != session:* ]]; then
-          label=$session
-          session=$(api session.list '{}' | ${jq} -r --arg label "$label" \
-            '.sessions[] | select(.label == $label) | .session_id' | head -1)
-          [[ -n $session ]] || { echo "no session labeled $label" >&2; exit 1; }
-        fi
-
-        # Default to the first block in the session's layout.
-        if [[ -z $block ]]; then
-          block=$(api session.view "{\"session_id\":\"$session\"}" | ${jq} -r \
-            '[.. | .block_id? // empty] | first // empty')
-          [[ -n $block ]] || { echo "$session has no blocks" >&2; exit 1; }
-        fi
-
-        exec cargo run -q --bin rextile -- --server "${devRexSocket}" pane "$session" "$block"
-      '';
-
   test = command "test" { } ''cargo nextest run "$@"'';
 
   fmt = command "fmt" { } ''

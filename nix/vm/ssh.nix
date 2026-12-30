@@ -59,7 +59,7 @@ pkgs.testers.runNixOSTest {
         test = 'test("disconnected"; "i")' + ("" if disconnected else " | not")
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{window}\")"
-            f" | select(.title | test(\"rextile pane\") | not) | select(.title | {test})'",
+            f" | select(.title | {test})'",
             timeout=60 * PATIENCE,
         )
 

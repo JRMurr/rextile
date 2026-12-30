@@ -9,7 +9,6 @@ pub mod input;
 pub mod keys;
 pub mod mouse;
 pub mod picture;
-pub mod queries;
 pub mod screen;
 pub mod search;
 pub mod theme;

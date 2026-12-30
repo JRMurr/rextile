@@ -23,7 +23,7 @@ use crate::mount::{self, Mount};
 
 pub(crate) const FILE: &str = "file";
 const DIRECTORY: &str = "directory";
-pub const FILE_SCHEME: &str = "file://";
+const FILE_SCHEME: &str = "file://";
 const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 const BROWSER_CREATOR: &str = "com.superlogical.fs";
 /// Of a dropped file or folder sent to another machine: it is held in memory.

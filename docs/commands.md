@@ -34,6 +34,5 @@
 | `rextile open --block <block> <url>` | Opens a URL here, as `rex open` in that pane would |
 | `rextile add-host <label> <endpoint>...` | Adds a host to the configured server's list; see [other hosts](hosts.md) |
 | `rextile remove-host <label>` | Removes a host from it |
-| `rextile pane <session> <block>` | Shows one pane in this terminal |
 
 A session is named by ID, label or `label @ host`; a label several share is refused.

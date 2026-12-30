@@ -1,5 +1,4 @@
-//! Desktop notifications of programs, in any tab, opened or not. The daemon shows them, so
-//! `rextile pane` keeps them from the terminal it runs in.
+//! Desktop notifications of programs, in any tab, opened or not.
 //!
 //! As in Ghostty, a focused pane's go away after a moment, and focusing a pane takes back its own.
 

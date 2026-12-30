@@ -103,7 +103,7 @@ pkgs.testers.runNixOSTest {
         window = block_class(block)
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{window}\")"
-            " | select(.title | test(\"Disconnected|rextile pane\"; \"i\") | not)'",
+            " | select(.title | test(\"Disconnected\"; \"i\") | not)'",
             timeout=60 * PATIENCE,
         )
         return block

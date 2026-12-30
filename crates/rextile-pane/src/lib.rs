@@ -1,4 +1,4 @@
-//! What a pane's window does beside drawing it, for `rextile pane` and `rextile-term`.
+//! What a pane's window does beside drawing it.
 
 pub mod call;
 pub mod drag;

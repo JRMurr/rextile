@@ -98,11 +98,6 @@ pub async fn labels(control: &Control, block: &Block) -> Result<Option<Labels>> 
     Ok(Labels::of(&view, &block.id))
 }
 
-pub async fn program_title(control: &Control, block: &Block) -> Result<String> {
-    let answer: Value = control.terminal(block, "title", json!({})).await?;
-    Ok(answer["title"].as_str().unwrap_or_default().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
