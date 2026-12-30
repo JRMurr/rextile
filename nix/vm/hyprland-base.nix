@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
 
@@ -31,7 +29,7 @@ base
       settings = {
         server = base.rexSocket;
         menu = "${base.stubPicker}";
-        # Room for Ghostty under QEMU without KVM; see SLOW.
+        # Room for the terminal under QEMU without KVM; see SLOW.
         spawn_timeout_secs = 300;
       };
     };

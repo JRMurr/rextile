@@ -1,10 +1,9 @@
 # NixOS VM test: blocks that people wrote in Lua, made with RexKit: their pictures, clicks, keys and
-# files. Run with `nix build .#checks.x86_64-linux.vm-rexkit -L`, or `vm-term-rexkit`.
+# files. Run with `nix build .#checks.x86_64-linux.vm-rexkit -L`.
 {
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   inherit (pkgs) lib;
@@ -14,7 +13,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
 
@@ -93,7 +91,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-rexkit-${terminal}";
+  name = "rextile-vm-rexkit";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -101,11 +99,6 @@ pkgs.testers.runNixOSTest {
       enable = true;
       settings = {
         server = base.rexSocket;
-        # Ghostty 1.4 takes no part in drags.
-        programs = lib.optionalAttrs (terminal == "ghostty") {
-          "local.box.block" =
-            ''${lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
-        };
       };
     };
     environment.systemPackages = [

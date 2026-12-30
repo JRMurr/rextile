@@ -10,7 +10,6 @@
 let
   base = import ./base.nix {
     inherit pkgs rex module;
-    terminal = "ghostty";
   };
 in
 pkgs.testers.runNixOSTest {

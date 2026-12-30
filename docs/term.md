@@ -1,19 +1,17 @@
 # rextile-term
 
-`rextile-term` is rextile's own terminal, which will one day replace Ghostty. It shows every
-type of pane, ligatures and pictures included, and the questions Rex's actions ask. The Nix modules
-use it by default:
+`rextile-term` is rextile's own terminal. It shows every type of pane, ligatures and pictures
+included, and the questions Rex's actions ask. The Nix modules install it, and can set it up:
 
 ```nix
 services.rextile.term = {
-  enable = true; # `false` for Ghostty
   font = "Fira Code"; # as `fc-list : family` names it; by default the system's monospace font
   theme = "Nord"; # as Ghostty's `theme` takes it; by default the colors of your Ghostty config
 };
 ```
 
-Elsewhere, [install it](install.md#other-distros) and set `term` in the [config](config.md), with
-options if you like: `term = "rextile-term --font 'Fira Code' --theme Nord"`.
+Elsewhere, [install it](install.md#other-distros). To give it options, set `term` in the
+[config](config.md): `term = "rextile-term --font 'Fira Code' --theme Nord"`.
 
 ## Keys and mouse
 

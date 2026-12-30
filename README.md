@@ -5,7 +5,7 @@ normal windows in Hyprland or sway. This allows a more native feel to using Rex 
 
 https://github.com/user-attachments/assets/aee0ae9a-03fe-4fee-954e-8ed42abda5cf
 
-Each terminal pane is displayed with a custom GPUI wrapper around libghostty (`rextile-term`). If you want, it can be a normal Ghostty window instead. Each tab from Rex goes into its own Hyprland/sway workspace. Each pane is backed by Rex so they can be remote or local. On reboot Rex will restore state as best it can.
+Each terminal pane is displayed with a custom GPUI wrapper around libghostty (`rextile-term`). Each tab from Rex goes into its own Hyprland/sway workspace. Each pane is backed by Rex so they can be remote or local. On reboot Rex will restore state as best it can.
 
 rextile is its own daemon that you can control with IPC to do things like switching the tab/session, creating new panes, etc. This repo provides a [DUX shell](https://duxlabs.dev/) plugin to add an easy rextile manager in your bar and custom menus. Other shells/bars should be easy to integrate.
 

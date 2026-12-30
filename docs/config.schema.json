@@ -20,7 +20,7 @@
         "type": "string"
       },
       "default": {},
-      "description": "Run through `sh -c` in place of the terminal, for these types of pane.",
+      "description": "Run through `sh -c` in place of `rextile-term`, for these types of pane.",
       "type": "object"
     },
     "rex": {
@@ -44,16 +44,8 @@
       "type": "integer"
     },
     "term": {
-      "default": null,
-      "description": "The `rextile-term` command, which opens panes and questions in place of `terminal`.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "terminal": {
-      "default": "ghostty",
-      "description": "The Ghostty command: panes open with options only Ghostty takes.",
+      "default": "rextile-term",
+      "description": "The `rextile-term` command, which opens panes and questions.",
       "type": "string"
     }
   },

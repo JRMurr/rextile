@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
     compositor = "sway";
   };
@@ -52,7 +50,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-sway-${terminal}";
+  name = "rextile-vm-sway";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -61,7 +59,7 @@ pkgs.testers.runNixOSTest {
       settings = {
         server = base.rexSocket;
         menu = "${base.stubPicker}";
-        # Room for Ghostty under QEMU without KVM; see SLOW.
+        # Room for the terminal under QEMU without KVM; see SLOW.
         spawn_timeout_secs = 300;
       };
     };
@@ -239,7 +237,7 @@ pkgs.testers.runNixOSTest {
         [front] = layer["block_ids"]
         wait_for(lambda: floats_at(front, [0.4, 0.4, 0.5, 0.4]), "the new layer", 60)
         wait_for(lambda: node_of(stays)["rect"]["width"] > 1200, "the tiled pane to fill the tab")
-        time.sleep(1 * SLOW)  # For Ghostty to draw.
+        time.sleep(1 * SLOW)  # For the terminal to draw.
         machine.screenshot("floats")
 
         # A hidden tab follows too, and stays hidden.
@@ -330,7 +328,7 @@ pkgs.testers.runNixOSTest {
         assert windows()[PROMPT][1], windows()
         machine.fail("as-user rextile float")
 
-        time.sleep(2 * SLOW)  # Ghostty takes keys once it has drawn.
+        time.sleep(2 * SLOW)  # The terminal takes keys once it has drawn.
         machine.screenshot("prompt-over-floats")
         machine.send_chars("login\n")
         machine.wait_until_succeeds("test -s /tmp/asked.code", timeout=30 * PATIENCE)

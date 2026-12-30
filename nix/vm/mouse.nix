@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -12,13 +11,12 @@ let
       pkgs
       rex
       module
-      terminal
       ;
     hyprlandConfig = ./desk.lua;
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-mouse-${terminal}";
+  name = "rextile-vm-mouse";
 
   nodes.machine = {
     imports = [ base.machine ];

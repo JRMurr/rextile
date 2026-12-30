@@ -5,7 +5,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -13,7 +12,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
   inherit (base) atticSocket;
@@ -75,7 +73,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-open-${terminal}";
+  name = "rextile-vm-open";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -175,7 +173,7 @@ pkgs.testers.runNixOSTest {
             return active.get("class") == "dev.rextile.prompt" and active["floating"]
 
         wait_for(focused, "the prompt", 30)
-        time.sleep(2 * SLOW)  # Ghostty takes keys once it has drawn.
+        time.sleep(2 * SLOW)  # The terminal takes keys once it has drawn.
         machine.screenshot(name)
 
     with subtest("an action asks for text in a floating window, from the menu"):

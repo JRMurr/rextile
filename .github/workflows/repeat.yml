@@ -20,7 +20,6 @@ jobs:
           - { check: sway-client, times: 40 }
           - { check: rextile-rex, times: 40 }
           - { check: vm-mouse, times: 6 }
-          - { check: vm-term-mouse, times: 6 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

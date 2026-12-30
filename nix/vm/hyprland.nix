@@ -6,7 +6,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./hyprland-base.nix {
@@ -14,13 +13,12 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
   inherit (base) runtimeDir rexSocket;
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-hyprland-${terminal}";
+  name = "rextile-vm-hyprland";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -127,20 +125,19 @@ pkgs.testers.runNixOSTest {
           machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * PATIENCE)
           assert len(panes()) == before + 1, panes()
 
-          if "${terminal}" == "rextile-term":
-              key = 'rex.either(rex.copy_mode(), hl.dsp.exec_cmd("touch /tmp/plain"))()'
-              hyprctl(f"eval '{key}'")
-              machine.wait_until_succeeds("test -e /tmp/plain", timeout=10 * PATIENCE)
-              machine.succeed("rm /tmp/plain")
-              rextile("show work")
-              focus(first)
-              hyprctl(f"eval '{key}'")
-              time.sleep(1 * SLOW)
-              machine.fail("test -e /tmp/plain")
-              # Only in copy mode does its cursor move.
-              rextile("copy-mode move '{\"to\": \"up\"}'")
-              machine.send_key("esc")
-              rextile("hide work")
+          key = 'rex.either(rex.copy_mode(), hl.dsp.exec_cmd("touch /tmp/plain"))()'
+          hyprctl(f"eval '{key}'")
+          machine.wait_until_succeeds("test -e /tmp/plain", timeout=10 * PATIENCE)
+          machine.succeed("rm /tmp/plain")
+          rextile("show work")
+          focus(first)
+          hyprctl(f"eval '{key}'")
+          time.sleep(1 * SLOW)
+          machine.fail("test -e /tmp/plain")
+          # Only in copy mode does its cursor move.
+          rextile("copy-mode move '{\"to\": \"up\"}'")
+          machine.send_key("esc")
+          rextile("hide work")
 
       with subtest("a pane's window closes unasked, and its program lives on"):
           rex(f"send -b {first} --submit 'sleep 4242'")

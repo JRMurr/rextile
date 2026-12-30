@@ -447,275 +447,262 @@ with subtest("a program's notification shows once, from a hidden tab too, and a 
     rextile("kill builds")
     wait_panes(opened)
 
-if TERMINAL == "rextile-term":
-    LEADER, BOUND_TWICE, CANCEL = "meta_l-spc", "meta_l-t", "esc"
-    REX_BINDS = """
-        local function put(ctx, text)
-          rex.block(ctx.block_id):input { parts = { { text = text } } }
-        end
-        rex.action { name = "note", title = "Note", run = function(ctx) put(ctx, "note ") end }
-        rex.bind("super+t", "note")
-        rex.bind("ctrl+b>u", "note")
-        rex.bind("ctrl+k", function(ctx) put(ctx, "function ") return true end)
-        rex.bind("ctrl+j", "client.mode.enter", { mode = "resize" })
-    """
+LEADER, BOUND_TWICE, CANCEL = "meta_l-spc", "meta_l-t", "esc"
+REX_BINDS = """
+    local function put(ctx, text)
+      rex.block(ctx.block_id):input { parts = { { text = text } } }
+    end
+    rex.action { name = "note", title = "Note", run = function(ctx) put(ctx, "note ") end }
+    rex.bind("super+t", "note")
+    rex.bind("ctrl+b>u", "note")
+    rex.bind("ctrl+k", function(ctx) put(ctx, "function ") return true end)
+    rex.bind("ctrl+j", "client.mode.enter", { mode = "resize" })
+"""
 
-    def set_binds():
-        machine.succeed(f"cat > /tmp/rex/init.lua <<'EOF'\n{REX_BINDS}\nEOF")
-        rex_call("server.config_reload", {})
+def set_binds():
+    machine.succeed(f"cat > /tmp/rex/init.lua <<'EOF'\n{REX_BINDS}\nEOF")
+    rex_call("server.config_reload", {})
 
-    def lead():
-        machine.send_key(LEADER)
-        wait_for(lambda: not binds_are_on(), "the binds to be off")
+def lead():
+    machine.send_key(LEADER)
+    wait_for(lambda: not binds_are_on(), "the binds to be off")
 
-    def by_wm():
-        """How often the window manager's own bind ran."""
-        return machine.execute("cat /tmp/wm-key")[1].count("x")
+def by_wm():
+    """How often the window manager's own bind ran."""
+    return machine.execute("cat /tmp/wm-key")[1].count("x")
 
-    def typed(block):
-        """What the pane's cat was given, without the prompt before it."""
-        return rex(f"capture -b {block}").split("cat -v", 1)[-1].strip()
+def typed(block):
+    """What the pane's cat was given, without the prompt before it."""
+    return rex(f"capture -b {block}").split("cat -v", 1)[-1].strip()
 
-    keyed = new("keyed", split("horizontal", SHELL, SHELL))
-    left, right = blocks("keyed")
-    set_binds()
-    rextile("show keyed")
-    wait_panes(4)
+keyed = new("keyed", split("horizontal", SHELL, SHELL))
+left, right = blocks("keyed")
+set_binds()
+rextile("show keyed")
+wait_panes(4)
+focus(block_class(left))
+wait_focus(left, "the pane")
+rex(f"send -b {left} --submit 'stty raw -echo; cat -v'")
+wait_for(lambda: "cat -v" in rex(f"capture -b {left}"), "cat")
+
+with subtest("Rex's keys work after the leader, once"):
+    machine.send_key(BOUND_TWICE)
+    wait_for(lambda: by_wm() == 1, "the window manager's bind")
+
+    lead()
+    machine.send_key(BOUND_TWICE)
+    wait_for(lambda: typed(left) == "note", "Rex's action")
+    wait_for(binds_are_on, "the binds")
+    assert by_wm() == 1
+
+    machine.send_key(BOUND_TWICE)
+    wait_for(lambda: by_wm() == 2, "the window manager's bind again")
+
+    lead()
+    machine.send_key("ctrl-b")
+    time.sleep(1 * SLOW)
+    assert not binds_are_on(), "a sequence goes on"
+    machine.send_key("u")
+    wait_for(lambda: typed(left) == "note note", "Rex's action by a sequence")
+    lead()
+    machine.send_key("ctrl-k")
+    wait_for(lambda: typed(left) == "note note function", "Rex's function")
+    wait_for(binds_are_on, "the binds")
+
+with subtest("a key cancels the leader, and goes nowhere"):
+    # One bound to nothing, and one to what rextile lacks.
+    for key in [CANCEL, "x", "ctrl-j"]:
+        lead()
+        machine.send_key(key)
+        wait_for(binds_are_on, f"the binds after {key}")
+    machine.send_key("y")
+    wait_for(lambda: typed(left) == "note note function y", "the key after")
+
+with subtest("the window manager's binds come back whatever happens"):
+    lead()
+    focus(block_class(right))
+    wait_for(binds_are_on, "the binds, with the focus elsewhere")
+
+    lead()
+    launch("foot --app-id intruder")
+    wait_for(lambda: "intruder" in windows(), "a window that opens", 30)
+    wait_for(binds_are_on, "the binds, behind a new window")
+    machine.succeed("pkill foot")
+    wait_for(lambda: "intruder" not in windows(), "it to go")
+    focus(block_class(right))
+
+    lead()
+    reload()
+    machine.send_key(CANCEL)
+    wait_for(binds_are_on, "the binds after a reload")
+    wait_for_daemon()
+
+    lead()
+    rex_call("block.close", keyed | {"block_id": right})
+    wait_for(binds_are_on, "the binds, with the pane gone")
     focus(block_class(left))
-    wait_focus(left, "the pane")
-    rex(f"send -b {left} --submit 'stty raw -echo; cat -v'")
-    wait_for(lambda: "cat -v" in rex(f"capture -b {left}"), "cat")
 
-    with subtest("Rex's keys work after the leader, once"):
+    lead()
+    machine.succeed("pkill -9 -x rextile-term")
+    wait_for(binds_are_on, "the binds, with the terminal gone")
+    rextile("show keyed")
+    wait_for(lambda: pane(left), "the pane again", 60)
+    focus(block_class(left))
+    machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
+    wait_for(lambda: not binds_are_on(), "the new window to lead")
+
+    machine.succeed("as-user systemctl --user kill -s KILL rextile")
+    wait_for(binds_are_on, "the binds, with the daemon gone")
+    machine.succeed("as-user systemctl --user restart rextile")
+    wait_for_daemon()
+
+    # The daemon and the window at once.
+    machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
+    wait_for(lambda: not binds_are_on(), "the window to lead")
+    machine.succeed("as-user systemctl --user stop rextile; pkill -9 -x rextile-term || true")
+    machine.succeed("as-user systemctl --user start rextile")
+    wait_for_daemon()
+    wait_for(binds_are_on, "the binds, with a new daemon")
+
+with subtest("Escape brings the binds back with the daemon and the terminal dead"):
+    rextile("show keyed")
+    wait_for(lambda: pane(left), "the pane", 60)
+    focus(block_class(left))
+    machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
+    wait_for(lambda: not binds_are_on(), "the window to lead")
+    # Stopped, it can't turn them on as the daemon ends.
+    machine.succeed(
+        "pkill -STOP -x rextile-term",
+        "as-user systemctl --user kill -s KILL rextile; as-user systemctl --user stop rextile",
+        "pkill -9 -x rextile-term",
+    )
+    assert not binds_are_on(), "nobody is left to turn them on"
+    machine.send_key(CANCEL)
+    wait_for(binds_are_on, "the binds, by Escape")
+    machine.succeed("as-user systemctl --user start rextile")
+    wait_for_daemon()
+
+with subtest("a launcher or a lock over the leader leaves the binds"):
+    rextile("show keyed")
+    wait_for(lambda: pane(left), "the pane", 60)
+    focus(block_class(left))
+    machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
+    machine.send_key(CANCEL)
+    wait_for(binds_are_on, "the binds")
+    # A process, how it starts, and the signal that ends it.
+    covers = [("fuzzel", "fuzzel --dmenu", "TERM"), (".swaylock-wrapp", "swaylock", "USR1")]
+    for name, over, end in covers:
+        lead()
+        launch(over)
+        machine.wait_until_succeeds(f"pgrep -x {name}", timeout=10 * PATIENCE)
+        time.sleep(2 * SLOW)
+        print(f"under {name}, the binds are {'on' if binds_are_on() else 'off'}")
+        machine.succeed(f"pkill -{end} -x {name}")
+        machine.wait_until_fails(f"pgrep -x {name}", timeout=10 * PATIENCE)
+        wait_focus(left, "the pane again")
+        if not binds_are_on():
+            machine.send_key(CANCEL)
+        wait_for(binds_are_on, f"the binds after {name}")
+        before = by_wm()
         machine.send_key(BOUND_TWICE)
-        wait_for(lambda: by_wm() == 1, "the window manager's bind")
+        wait_for(lambda: by_wm() == before + 1, f"the window manager's bind after {name}")
 
-        lead()
-        machine.send_key(BOUND_TWICE)
-        wait_for(lambda: typed(left) == "note", "Rex's action")
-        wait_for(binds_are_on, "the binds")
-        assert by_wm() == 1
-
-        machine.send_key(BOUND_TWICE)
-        wait_for(lambda: by_wm() == 2, "the window manager's bind again")
-
-        lead()
-        machine.send_key("ctrl-b")
-        time.sleep(1 * SLOW)
-        assert not binds_are_on(), "a sequence goes on"
-        machine.send_key("u")
-        wait_for(lambda: typed(left) == "note note", "Rex's action by a sequence")
-        lead()
-        machine.send_key("ctrl-k")
-        wait_for(lambda: typed(left) == "note note function", "Rex's function")
-        wait_for(binds_are_on, "the binds")
-
-    with subtest("a key cancels the leader, and goes nowhere"):
-        # One bound to nothing, and one to what rextile lacks.
-        for key in [CANCEL, "x", "ctrl-j"]:
-            lead()
-            machine.send_key(key)
-            wait_for(binds_are_on, f"the binds after {key}")
-        machine.send_key("y")
-        wait_for(lambda: typed(left) == "note note function y", "the key after")
-
-    with subtest("the window manager's binds come back whatever happens"):
-        lead()
-        focus(block_class(right))
-        wait_for(binds_are_on, "the binds, with the focus elsewhere")
-
-        lead()
-        launch("foot --app-id intruder")
-        wait_for(lambda: "intruder" in windows(), "a window that opens", 30)
-        wait_for(binds_are_on, "the binds, behind a new window")
-        machine.succeed("pkill foot")
-        wait_for(lambda: "intruder" not in windows(), "it to go")
-        focus(block_class(right))
-
-        lead()
-        reload()
-        machine.send_key(CANCEL)
-        wait_for(binds_are_on, "the binds after a reload")
-        wait_for_daemon()
-
-        lead()
-        rex_call("block.close", keyed | {"block_id": right})
-        wait_for(binds_are_on, "the binds, with the pane gone")
-        focus(block_class(left))
-
-        lead()
-        machine.succeed("pkill -9 -x rextile-term")
-        wait_for(binds_are_on, "the binds, with the terminal gone")
-        rextile("show keyed")
-        wait_for(lambda: pane(left), "the pane again", 60)
-        focus(block_class(left))
-        machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
-        wait_for(lambda: not binds_are_on(), "the new window to lead")
-
-        machine.succeed("as-user systemctl --user kill -s KILL rextile")
-        wait_for(binds_are_on, "the binds, with the daemon gone")
-        machine.succeed("as-user systemctl --user restart rextile")
-        wait_for_daemon()
-
-        # The daemon and the window at once.
-        machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
-        wait_for(lambda: not binds_are_on(), "the window to lead")
-        machine.succeed("as-user systemctl --user stop rextile; pkill -9 -x rextile-term || true")
-        machine.succeed("as-user systemctl --user start rextile")
-        wait_for_daemon()
-        wait_for(binds_are_on, "the binds, with a new daemon")
-
-    with subtest("Escape brings the binds back with the daemon and the terminal dead"):
-        rextile("show keyed")
-        wait_for(lambda: pane(left), "the pane", 60)
-        focus(block_class(left))
-        machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
-        wait_for(lambda: not binds_are_on(), "the window to lead")
-        # Stopped, it can't turn them on as the daemon ends.
-        machine.succeed(
-            "pkill -STOP -x rextile-term",
-            "as-user systemctl --user kill -s KILL rextile; as-user systemctl --user stop rextile",
-            "pkill -9 -x rextile-term",
-        )
-        assert not binds_are_on(), "nobody is left to turn them on"
-        machine.send_key(CANCEL)
-        wait_for(binds_are_on, "the binds, by Escape")
-        machine.succeed("as-user systemctl --user start rextile")
-        wait_for_daemon()
-
-    with subtest("a launcher or a lock over the leader leaves the binds"):
-        rextile("show keyed")
-        wait_for(lambda: pane(left), "the pane", 60)
-        focus(block_class(left))
-        machine.wait_until_succeeds("as-user rextile rex-key", timeout=30 * PATIENCE)
-        machine.send_key(CANCEL)
-        wait_for(binds_are_on, "the binds")
-        # A process, how it starts, and the signal that ends it.
-        covers = [("fuzzel", "fuzzel --dmenu", "TERM"), (".swaylock-wrapp", "swaylock", "USR1")]
-        for name, over, end in covers:
-            lead()
-            launch(over)
-            machine.wait_until_succeeds(f"pgrep -x {name}", timeout=10 * PATIENCE)
-            time.sleep(2 * SLOW)
-            print(f"under {name}, the binds are {'on' if binds_are_on() else 'off'}")
-            machine.succeed(f"pkill -{end} -x {name}")
-            machine.wait_until_fails(f"pgrep -x {name}", timeout=10 * PATIENCE)
-            wait_focus(left, "the pane again")
-            if not binds_are_on():
-                machine.send_key(CANCEL)
-            wait_for(binds_are_on, f"the binds after {name}")
-            before = by_wm()
-            machine.send_key(BOUND_TWICE)
-            wait_for(lambda: by_wm() == before + 1, f"the window manager's bind after {name}")
-
-    with subtest("a config of everyday binds works by the leader"):
-        REX_BINDS = """
-            rex.bind("z", "pane.zoom")
-            rex.bind("f", "pane.float")
-            rex.bind("u", "session.undo_close")
-            rex.bind("/", "pane.copy_mode.enter")
-            rex.bind("s>h", "pane.split", { direction = "left" })
-            rex.bind("s>k", "pane.split", { direction = "up" })
-            rex.action {
-              name = "open_beside",
-              title = "Open Beside",
-              run = function(ctx, args)
-                local _, err = rex.session.new_split{
-                  anchor_id = ctx.block_id,
-                  direction = "horizontal",
-                  side = "after",
-                  focus = true,
-                  layout = rex.layout.block{
-                    flavor = "com.superlogical.terminal.shell",
-                    options = { command = { args.program } },
-                  },
-                }
-                if err then error(err) end
-              end,
+with subtest("a config of everyday binds works by the leader"):
+    REX_BINDS = """
+        rex.bind("z", "pane.zoom")
+        rex.bind("f", "pane.float")
+        rex.bind("u", "session.undo_close")
+        rex.bind("/", "pane.copy_mode.enter")
+        rex.bind("s>h", "pane.split", { direction = "left" })
+        rex.bind("s>k", "pane.split", { direction = "up" })
+        rex.action {
+          name = "open_beside",
+          title = "Open Beside",
+          run = function(ctx, args)
+            local _, err = rex.session.new_split{
+              anchor_id = ctx.block_id,
+              direction = "horizontal",
+              side = "after",
+              focus = true,
+              layout = rex.layout.block{
+                flavor = "com.superlogical.terminal.shell",
+                options = { command = { args.program } },
+              },
             }
-            rex.bind("t", "open_beside", { program = "top" })
-        """
-        set_binds()
+            if err then error(err) end
+          end,
+        }
+        rex.bind("t", "open_beside", { program = "top" })
+    """
+    set_binds()
 
-        def press(*keys):
-            lead()
-            for key in keys:
-                machine.send_key(key)
-            wait_for(binds_are_on, f"the binds after {keys}")
+    def press(*keys):
+        lead()
+        for key in keys:
+            machine.send_key(key)
+        wait_for(binds_are_on, f"the binds after {keys}")
 
-        def zoomed():
-            return rex_call("session.view", keyed)["windows"][0].get("zoomed_block_id")
+    def zoomed():
+        return rex_call("session.view", keyed)["windows"][0].get("zoomed_block_id")
 
-        def made(*keys):
-            """The block that `keys` opens, focused."""
-            before = blocks("keyed")
-            press(*keys)
-            wait_for(lambda: len(blocks("keyed")) == len(before) + 1, f"a pane by {keys}")
-            [block] = set(blocks("keyed")) - set(before)
-            wait_for(lambda: pane(block), "its window", 60)
-            return block
+    def made(*keys):
+        """The block that `keys` opens, focused."""
+        before = blocks("keyed")
+        press(*keys)
+        wait_for(lambda: len(blocks("keyed")) == len(before) + 1, f"a pane by {keys}")
+        [block] = set(blocks("keyed")) - set(before)
+        wait_for(lambda: pane(block), "its window", 60)
+        return block
 
-        def place(block):
-            return areas(tiled_layout("keyed"))[block]
+    def place(block):
+        return areas(tiled_layout("keyed"))[block]
 
-        if ZOOMS:
-            press("z")
-            wait_for(lambda: zoomed() == left, "the zoom")
-            press("z")
-            wait_for(lambda: not zoomed(), "the zoom to end")
+    if ZOOMS:
+        press("z")
+        wait_for(lambda: zoomed() == left, "the zoom")
+        press("z")
+        wait_for(lambda: not zoomed(), "the zoom to end")
 
-        focus(block_class(left))
-        west = made("s", "h")
-        assert place(west)[0] < place(left)[0], tiled_layout("keyed")
-        focus(block_class(left))
-        north = made("s", "k")
-        assert place(north)[1] < place(left)[1], tiled_layout("keyed")
+    focus(block_class(left))
+    west = made("s", "h")
+    assert place(west)[0] < place(left)[0], tiled_layout("keyed")
+    focus(block_class(left))
+    north = made("s", "k")
+    assert place(north)[1] < place(left)[1], tiled_layout("keyed")
 
-        focus(block_class(left))
-        press("f")
-        wait_for(lambda: pane(left).floats, "the pane to float")
-        press("f")
-        wait_for(lambda: not pane(left).floats, "the pane to tile")
+    focus(block_class(left))
+    press("f")
+    wait_for(lambda: pane(left).floats, "the pane to float")
+    press("f")
+    wait_for(lambda: not pane(left).floats, "the pane to tile")
 
-        focus(block_class(north))
-        rextile("close")
-        wait_for(lambda: north not in blocks("keyed"), "the pane to close")
-        focus(block_class(left))
-        press("u")
-        # Its window takes the focus as it opens.
-        wait_focus(north, "the pane that came back")
+    focus(block_class(north))
+    rextile("close")
+    wait_for(lambda: north not in blocks("keyed"), "the pane to close")
+    focus(block_class(left))
+    press("u")
+    # Its window takes the focus as it opens.
+    wait_focus(north, "the pane that came back")
 
-        focus(block_class(left))
-        beside = made("t")
-        wait_focus(beside, "the program's pane")
-        wait_for(lambda: "Tasks:" in rex(f"capture -b {beside}"), "top")
+    focus(block_class(left))
+    beside = made("t")
+    wait_focus(beside, "the program's pane")
+    wait_for(lambda: "Tasks:" in rex(f"capture -b {beside}"), "top")
 
-        # Copy mode takes the keys: they don't reach the program.
-        focus(block_class(left))
-        press("slash")
-        time.sleep(1 * SLOW)
-        before = typed(left)
-        machine.send_key("j")
-        machine.send_key("q")
-        time.sleep(1 * SLOW)
-        assert typed(left) == before, typed(left)
-        machine.send_key("j")
-        wait_for(lambda: typed(left) == before + "j", "copy mode to end")
+    # Copy mode takes the keys: they don't reach the program.
+    focus(block_class(left))
+    press("slash")
+    time.sleep(1 * SLOW)
+    before = typed(left)
+    machine.send_key("j")
+    machine.send_key("q")
+    time.sleep(1 * SLOW)
+    assert typed(left) == before, typed(left)
+    machine.send_key("j")
+    wait_for(lambda: typed(left) == before + "j", "copy mode to end")
 
-    rextile("kill keyed")
-    wait_for(lambda: pane(left) is None, "it to close")
-
-# rextile-term holds every pane in one process, which is never killed.
-if TERMINAL == "ghostty":
-    with subtest("a frozen terminal goes with its session"):
-        new("frozen")
-        [frozen] = blocks("frozen")
-        rextile("show frozen")
-        wait_for(lambda: pane(frozen), "the pane to freeze", 60)
-        machine.succeed(f"kill -STOP {pane(frozen).pid}")
-        rextile("kill frozen")
-        wait_for(lambda: pane(frozen) is None, "the frozen window to go", 20)
-        machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
+rextile("kill keyed")
+wait_for(lambda: pane(left) is None, "it to close")
 
 with subtest("killing the shown session leaves no windows, and gives the screen back"):
     rextile("show work")

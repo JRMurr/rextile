@@ -2,7 +2,7 @@
 
 `rextile-mount` is an optional program for dragging files out of another machine's folders, from Rex's
 file browser to an app here. It works from a pane in [`rextile-term`](term.md) or
-[kitty](config.md#programs-for-a-type-of-pane), not in Ghostty.
+[kitty](config.md#programs-for-a-type-of-pane).
 
 You don't need it for files of this machine, for dropping files on a pane, or for `rex cp`.
 

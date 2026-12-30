@@ -4,7 +4,6 @@
 mod arrange;
 mod calls;
 mod client_actions;
-mod closing;
 mod customs;
 mod endings;
 mod float;
@@ -46,7 +45,6 @@ use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
 use calls::CallOn;
 use client_actions::Finished;
-use closing::{Closing, Step};
 use endings::Endings;
 use float::{Floated, Left};
 use focus::Focus;
@@ -54,7 +52,6 @@ use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
-use launch::kill_terminal;
 use leader::Leader;
 use notify::Notifier;
 use operate::Operated;
@@ -88,7 +85,6 @@ struct Daemon {
     /// What programs report, by block.
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
-    closing: Closing,
     floated: Floated,
     /// The block whose window the user drags now.
     held: Option<String>,
@@ -180,7 +176,6 @@ async fn run_in(
         sessions: Sessions::default(),
         reports: BTreeMap::new(),
         windows: Vec::new(),
-        closing: Closing::default(),
         floated: Floated::default(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
@@ -236,8 +231,7 @@ async fn run_in(
             _ = tick.tick() => {
                 daemon.check_binds().await;
                 daemon.decline_late();
-                let expired = daemon.expire();
-                if expired || daemon.closing.late(Instant::now()) {
+                if daemon.expire() {
                     logged(daemon.sync().await);
                 }
             }
@@ -654,12 +648,6 @@ impl Daemon {
             held: self.held.as_ref(),
         });
 
-        let closes = actions.iter().filter_map(|action| match action {
-            Action::Close { address } => Some(address),
-            _ => None,
-        });
-        self.closing.keep(&closes.collect());
-
         // Before the trees, which are of what is left tiled.
         self.float().await;
         // Trees first, so that each window lands in place as it opens.
@@ -748,12 +736,9 @@ impl Daemon {
     /// End the `rextile-term` of another build, as before an update: its windows open again in the
     /// one configured now.
     async fn replace_terms(&mut self) -> Result<()> {
-        let Some(command) = self.launcher.replace() else {
-            return Ok(());
-        };
         // First, or the tabs whose windows close wouldn't be known as open.
         self.opened.extend(adopted(&self.wm.windows().await?));
-        self.wm.exec(&command).await
+        self.wm.exec(&self.launcher.replace()).await
     }
 
     /// Give the window manager each tab's tree, where it changed.
@@ -817,26 +802,11 @@ impl Daemon {
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
-            Action::Close { address } => match self.closing.step(&address, Instant::now()) {
-                Step::Ask => self.wm.close(&address).await?,
-                Step::Kill => self.kill_frozen(&address)?,
-            },
+            Action::Close { address } => self.wm.close(&address).await?,
             Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
             Action::Release { address } => self.wm.release(&address).await?,
         }
         Ok(())
-    }
-
-    /// Kill the terminal of a window that ignores being closed, unless it has a window to keep.
-    fn kill_frozen(&self, address: &str) -> Result<()> {
-        let Some(window) = self.windows.iter().find(|w| w.address == address) else {
-            return Ok(());
-        };
-        let mut windows = self.windows.iter().filter(|w| w.pid == window.pid);
-        if windows.any(|w| !self.closing.holds(&w.address)) {
-            return Ok(());
-        }
-        kill_terminal(window.pid, &window.class)
     }
 
     /// Open a pane's window in its tab's workspace.

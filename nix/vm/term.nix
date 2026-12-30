@@ -8,7 +8,6 @@
 let
   base = import ./base.nix {
     inherit pkgs rex module;
-    terminal = "rextile-term";
   };
 
   actions = pkgs.writeText "init.lua" ''

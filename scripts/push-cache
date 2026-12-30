@@ -5,7 +5,7 @@
 set -euo pipefail
 
 CACHE=rextile
-PUSHED='^/nix/store/[a-z0-9]{32}-(rust_|rust-minimal-|libghostty|my-ghostty)'
+PUSHED='^/nix/store/[a-z0-9]{32}-(rust_|rust-minimal-|libghostty)'
 REX='^/nix/store/[a-z0-9]{32}-rex-'
 # Our own, whose name only looks like Rex's.
 NOT_REX='^/nix/store/[a-z0-9]{32}-rex-client-tests$'

@@ -1,4 +1,4 @@
-# The VM tests, by the name of their flake check: most run with every terminal.
+# The VM tests, by the name of their flake check.
 {
   pkgs,
   rex,
@@ -11,12 +11,6 @@
 let
   inherit (pkgs) lib;
 
-  # By what the names of its checks start with.
-  terminals = {
-    vm = "ghostty";
-    vm-term = "rextile-term";
-  };
-
   compositors = [
     "hyprland"
     "sway"
@@ -25,14 +19,20 @@ let
   # By what the names of their checks end with.
   tests = {
     arrange = ./arrange.nix;
+    # Of DMS's own surfaces.
+    dms = ./dms.nix;
+    dms-menus = ./dms-menus.nix;
     drag = ./drag.nix;
     hosts = ./hosts.nix;
+    hypr-client = ./hypr-client.nix;
     hyprland = ./hyprland.nix;
     mouse = ./mouse.nix;
     open = ./open.nix;
     rexkit = ./rexkit.nix;
     ssh = ./ssh.nix;
     sway = ./sway.nix;
+    # What only a terminal does.
+    term = ./term.nix;
     viewer = ./viewer.nix;
   };
 
@@ -52,25 +52,9 @@ let
     in
     import file (builtins.intersectAttrs (lib.functionArgs (import file)) all);
 
-  matrix = lib.concatMapAttrs (
-    start: terminal:
-    lib.mapAttrs' (
-      end: file: lib.nameValuePair "${start}-${end}" (vmTest file { inherit terminal; })
-    ) tests
-    // lib.genAttrs' compositors (
-      compositor:
-      lib.nameValuePair "${start}-common-${compositor}" (
-        vmTest ./common.nix { inherit compositor terminal; }
-      )
-    )
-  ) terminals;
+  common = lib.genAttrs' compositors (
+    compositor:
+    lib.nameValuePair "vm-common-${compositor}" (vmTest ./common.nix { inherit compositor; })
+  );
 in
-matrix
-// {
-  # Of DMS's own surfaces, which no terminal changes.
-  vm-dms = vmTest ./dms.nix { terminal = terminals.vm; };
-  vm-dms-menus = vmTest ./dms-menus.nix { terminal = terminals.vm; };
-  vm-hypr-client = vmTest ./hypr-client.nix { };
-  # What only rextile-term does.
-  vm-term = vmTest ./term.nix { };
-}
+lib.mapAttrs' (end: file: lib.nameValuePair "vm-${end}" (vmTest file { })) tests // common

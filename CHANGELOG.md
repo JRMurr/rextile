@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Panes no longer open in Ghostty, only in rextile-term. Remove `terminal` from config.toml, and
+  `terminal` and `term.enable` from the Nix modules. `term` now defaults to `rextile-term`
+
 ## 0.1.0
 
 - First release.

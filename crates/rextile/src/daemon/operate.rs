@@ -12,7 +12,7 @@ use super::Daemon;
 use rextile_pane::operate::Task;
 use rextile_vt::copying::Operation;
 
-const NOT_THERE: &str = "only rextile-term's windows can do this, not Ghostty's";
+const NOT_THERE: &str = "only rextile-term's windows can do this";
 
 /// Where to send each window's tasks, by block.
 #[derive(Default)]
@@ -80,7 +80,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_focused_window_is_told_unless_it_is_ghostty_s() {
+    async fn the_focused_window_is_told_if_it_is_rextile_term_s() {
         let rig = Rig::start("operate", one_session).await;
         rig.until(|listing| listing.contains(SESSION)).await;
         rig.wm.focus(Some(&block_class(BLOCK)));

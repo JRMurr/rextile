@@ -5,7 +5,6 @@
   pkgs,
   rex,
   module,
-  terminal,
   compositor,
 }:
 let
@@ -14,13 +13,12 @@ let
       pkgs
       rex
       module
-      terminal
       compositor
       ;
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-common-${compositor}-${terminal}";
+  name = "rextile-vm-common-${compositor}";
   # It can't follow the functions through the files.
   skipTypeCheck = true;
 
@@ -31,7 +29,7 @@ pkgs.testers.runNixOSTest {
       settings = {
         server = base.rexSocket;
         menu = "${base.stubPicker}";
-        # Room for Ghostty under QEMU without KVM; see SLOW.
+        # Room for the terminal under QEMU without KVM; see SLOW.
         spawn_timeout_secs = 300;
       };
     };
@@ -56,7 +54,6 @@ pkgs.testers.runNixOSTest {
     ${base.prelude}
     HOLD_BLOCKS = "python3 ${./hold-blocks.py} ${base.runtimeDir}/rex.sock"
     NOTIFICATIONS = "python3 ${./notifications.py} /tmp/notifications"
-    TERMINAL = "${terminal}"
 
     class Window(typing.NamedTuple):
         id: object
