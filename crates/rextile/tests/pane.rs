@@ -36,6 +36,9 @@ fn answer(method: &str, _payload: &Value) -> Answer {
     }
 }
 
+/// The width and height of a test terminal's cells, in pixels.
+const CELL: (u16, u16) = (10, 21);
+
 /// A pane on a new terminal, whose other end is given too.
 fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
     sized_pane(dir, endpoint, (80, 24))
@@ -63,8 +66,8 @@ fn pane_of(
     let size = Winsize {
         ws_row: rows,
         ws_col: columns,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
+        ws_xpixel: columns * CELL.0,
+        ws_ypixel: rows * CELL.1,
     };
     tcsetwinsize(&screen, size).unwrap();
     let name = ptsname(&screen, Vec::new()).unwrap();
@@ -214,6 +217,31 @@ async fn reconnecting_writes_nothing_over_the_program() {
     let shown = shows_telling(screen, RESUMED, tell).await;
     assert!(shown.contains(RESUMED), "{shown:?}");
     assert!(!shown.contains("rextile:"), "{shown:?}");
+}
+
+/// Blocks that draw pictures go by it.
+#[tokio::test]
+async fn a_pane_tells_rex_how_big_its_cells_are() {
+    let dir = scratch("cell-size");
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let told = sizes.clone();
+    let note = move |method: &str, payload: &Value| {
+        if payload["method"] == "resize" {
+            told.lock().unwrap().push(payload["args"].clone());
+        }
+        answer(method, payload)
+    };
+    let endpoint = fake_rex_streaming(&dir, note, |_| Play::Hold(SHELL.to_vec()));
+    let (_child, _screen) = pane(&dir, &endpoint);
+
+    let wanted = json!({"columns": 80, "rows": 24, "cell_width_px": 10, "cell_height_px": 21});
+    timeout(PATIENCE, async {
+        while !sizes.lock().unwrap().contains(&wanted) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not {wanted} but {:?}", sizes.lock().unwrap()));
 }
 
 /// Rex takes no such size. Some terminals have none, such as `script`'s without one of its own.

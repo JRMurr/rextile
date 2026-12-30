@@ -48,7 +48,7 @@ use crate::{
     grab::Grab,
     keys::Shortcut,
     leader::Leader,
-    link::{Cells, Ends, Input, Update, Upload},
+    link::{Cells, Ends, Extent, Input, Update, Upload},
     picture::Gallery,
     theme::{Bell, Scheme, Source},
 };
@@ -928,7 +928,10 @@ impl View {
         }
 
         self.size = Some(size);
-        self.link.size.send_replace((size.columns, size.rows));
+        self.link.size.send_replace(Extent {
+            cells: (size.columns, size.rows),
+            cell: Some(size.cell),
+        });
         self.ask(Input::Claim);
         if let Some(grid) = &mut self.grid {
             grid.resize(size)?;

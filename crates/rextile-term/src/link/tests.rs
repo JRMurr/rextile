@@ -99,9 +99,15 @@ async fn sizes_the_block_shows_it_and_types_into_it() {
     ends.input.send(Input::Typed("ls\r".into())).unwrap();
     called(&calls, ("write", json!({"data": "ls\r"}))).await;
 
-    ends.size.send_replace((100, 30));
+    ends.size.send_replace(Extent {
+        cells: (100, 30),
+        cell: Some((10, 21)),
+    });
     ends.input.send(Input::Claim).unwrap();
-    called(&calls, ("resize", json!({"columns": 100, "rows": 30}))).await;
+    let resized = json!({
+        "columns": 100, "rows": 30, "cell_width_px": 10, "cell_height_px": 21,
+    });
+    called(&calls, ("resize", resized)).await;
 }
 
 /// A swipe on a touchpad tells of more turns than there is time to ask Rex one by one.

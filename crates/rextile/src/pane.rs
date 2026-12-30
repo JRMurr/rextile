@@ -361,10 +361,7 @@ async fn claim(control: &Control, block: &Block) -> Result<()> {
     if columns == 0 || rows == 0 {
         return Ok(());
     }
-    control
-        .terminal::<Value>(block, "resize", json!({"columns": columns, "rows": rows}))
-        .await?;
-    Ok(())
+    control.resize(block, (columns, rows), tty::cell()).await
 }
 
 /// Focus changes, watched for this block's window.

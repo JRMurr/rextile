@@ -173,6 +173,23 @@ impl Control {
         });
         self.call(BLOCK_METHOD, payload).await
     }
+
+    /// Size a block to these columns and rows. `cell` is the width and height of one in pixels, if
+    /// known: blocks that draw pictures go by it.
+    pub async fn resize(
+        &self,
+        block: &Block,
+        (columns, rows): (u16, u16),
+        cell: Option<(u32, u32)>,
+    ) -> Result<()> {
+        let mut size = json!({"columns": columns, "rows": rows});
+        if let Some((width, height)) = cell {
+            size["cell_width_px"] = json!(width);
+            size["cell_height_px"] = json!(height);
+        }
+        self.terminal::<Value>(block, "resize", size).await?;
+        Ok(())
+    }
 }
 
 /// Say hello and wait for the welcome.
