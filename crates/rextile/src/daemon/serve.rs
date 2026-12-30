@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
+use super::client_actions::Finished;
 use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
@@ -138,9 +139,15 @@ impl Daemon {
             // An action can wait on the user.
             Ok(Request::Run(run)) => {
                 let running = self.running(run).await;
+                let finished = self.finished.clone();
                 tokio::spawn(async move {
-                    let ran = async { running?.await }.await;
-                    answer(&mut write, ran).await
+                    let ran = match async { running?.await }.await {
+                        Ok(ran) => ran,
+                        Err(err) => return answer(&mut write, Err(err)).await,
+                    };
+                    // The daemon performs what it queued, and answers.
+                    let _ = finished.send(Finished { ran, client: write });
+                    Ok(())
                 });
                 return Ok(());
             }
@@ -168,7 +175,7 @@ impl Daemon {
         answer(&mut write, reply).await
     }
 
-    async fn handle(&mut self, request: Request) -> Result<Value> {
+    pub(super) async fn handle(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::Ls => {
                 self.look().await?;
@@ -187,14 +194,14 @@ impl Daemon {
             Request::CloseTab(tab) => self.close_tab(&tab).await,
             Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
-            Request::Split(side) => self.split(side).await,
+            Request::Split(side) => self.split(self.focused_block().await?, side).await,
             Request::Back => self.back().await,
             Request::Native => Ok(json!(self.native().await?)),
             Request::Send(send) => self.send(send).await,
-            Request::Close => self.close().await,
+            Request::Close => self.close(self.focused_block().await?).await,
             Request::UndoClose => self.undo_close().await,
-            Request::Float => self.toggle_float().await,
-            Request::Zoom => self.toggle_zoom().await,
+            Request::Float => self.toggle_float(self.focused_block().await?).await,
+            Request::Zoom => self.toggle_zoom(self.focused_block().await?).await,
             Request::Minimize => self.minimize().await,
             Request::Restore => self.restore().await,
             Request::Resized => {
@@ -431,9 +438,12 @@ impl Daemon {
         self.change(&session, method, args).await
     }
 
-    /// Open a shell beside the focused window's block, on the host it runs on.
-    async fn split(&mut self, side: Side) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Open a shell beside a session's block, on the host it runs on.
+    pub(super) async fn split(
+        &mut self,
+        (session, block): (String, String),
+        side: Side,
+    ) -> Result<Value> {
         let host = self.sessions[&session]
             .relayed
             .get(&block)
@@ -463,9 +473,8 @@ impl Daemon {
         self.apply(home, Visibility::Shown).await
     }
 
-    /// Close the focused window's block. Rex holds it a while, for `undo_close`.
-    async fn close(&mut self) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Close a session's block. Rex holds it a while, for `undo_close`.
+    pub(super) async fn close(&mut self, (session, block): (String, String)) -> Result<Value> {
         let host = self.host_of(&session);
         // Rex holds a closed block only for a client in its session, and until that leaves.
         self.rex(&host)?

@@ -16,8 +16,8 @@ const REFUSED: &str = "refused";
 #[derive(Debug, PartialEq)]
 pub struct Call {
     id: String,
-    action: String,
-    args: Value,
+    pub action: String,
+    pub args: Value,
     /// The program's block, if it named one.
     block: Option<String>,
 }
@@ -41,9 +41,14 @@ impl Call {
         })
     }
 
+    /// Whether it asks to open a link or file.
+    pub fn opens(&self) -> bool {
+        self.action == OPEN_URL
+    }
+
     /// The link or file to open, for the program in `block`, by default the one it names.
     pub fn open(&self, block: Option<&str>) -> Result<Open> {
-        ensure!(self.action == OPEN_URL, "rextile has no {}", self.action);
+        ensure!(self.opens(), "rextile has no {}", self.action);
         let block = block.or(self.block.as_deref());
         Ok(Open {
             block: block.context(NO_BLOCK)?.into(),

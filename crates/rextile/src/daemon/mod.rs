@@ -2,6 +2,7 @@
 //! the CLI.
 
 mod arrange;
+mod client_actions;
 mod closing;
 mod customs;
 mod endings;
@@ -30,13 +31,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::net::UnixListener;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use client_actions::Finished;
 use closing::{Closing, Step};
 use endings::Endings;
 use float::{Floated, Left};
@@ -87,6 +89,8 @@ struct Daemon {
     ran: BTreeSet<String>,
     endings: Endings,
     prompts: Prompts,
+    /// Where actions go once they ran, for what they queued.
+    finished: mpsc::UnboundedSender<Finished>,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
@@ -141,6 +145,7 @@ async fn run_in(
     listener: UnixListener,
 ) -> Result<()> {
     let mut wm_events = wm.events().await?;
+    let (finished, mut runs) = mpsc::unbounded_channel();
     let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
 
     let mut daemon = Daemon {
@@ -158,6 +163,7 @@ async fn run_in(
         ran: BTreeSet::new(),
         endings: Endings::default(),
         prompts: Prompts::default(),
+        finished,
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
         told: None,
@@ -190,6 +196,7 @@ async fn run_in(
                     eprintln!("rextile: CLI request: {err:#}");
                 }
             }
+            Some(finished) = runs.recv() => daemon.finish(finished).await,
             // Published below.
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
@@ -287,6 +294,11 @@ impl Daemon {
         };
         let event = RexEvent::of(event);
         if let Some(call) = Call::of(&event) {
+            if !call.opens() {
+                let done = self.perform(host, &call.action, &call.args).await;
+                tokio::spawn(async move { call.reply(&control, done).await });
+                return;
+            }
             let opening = call.open(None).and_then(|open| self.opening(open));
             tokio::spawn(async move {
                 let done = async { opening?.run().await }.await;

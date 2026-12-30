@@ -7,7 +7,7 @@ use crate::model::{
     Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
     workspace,
 };
-use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
+use crate::testing::{Answer, FakeWm, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_pane::ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
@@ -724,6 +724,214 @@ async fn a_running_action_holds_up_no_other_command() {
 
     let missing = send(&run("chekout")).await.unwrap_err().to_string();
     assert!(missing.contains("not_found"), "{missing}");
+}
+
+const NEW: &str = "session:00000000-0000-0000-0000-0000000000f0";
+const NEW_TAB: &str = "window:00000000-0000-0000-0000-0000000000f1";
+const LATER_TAB: &str = "window:00000000-0000-0000-0000-0000000000f2";
+
+/// A session no event told of, with two tabs.
+fn unheard(method: &str, payload: &Value) -> Answer {
+    if method != "session.view" || payload["session_id"] != NEW {
+        return one_session(method, payload);
+    }
+    let mut both = view(NEW, NEW_TAB, &["block:new"]);
+    let later = view(NEW, LATER_TAB, &["block:later"])["windows"][0].take();
+    both["windows"].as_array_mut().unwrap().push(later);
+    Answer::Ok(both)
+}
+
+/// A Rex whose action queues what its name says, in JSON.
+fn queueing(method: &str, payload: &Value) -> Answer {
+    if method != "client.action" {
+        return unheard(method, payload);
+    }
+    assert_eq!(payload["origin"], "palette");
+    let queued: Value = serde_json::from_str(payload["action"].as_str().unwrap()).unwrap();
+    Answer::Ok(json!({"client_actions": queued}))
+}
+
+async fn run_queueing(queued: Value, host: Option<&str>) -> anyhow::Result<Value> {
+    send(&Request::Run(RunAction {
+        name: queued.to_string(),
+        host: host.map(String::from),
+    }))
+    .await
+}
+
+fn select(args: Value) -> Value {
+    json!({"action": "session.select", "args": args})
+}
+
+#[tokio::test]
+async fn an_action_shows_the_session_it_queued() {
+    let rig = Rig::start("queue-select", queueing).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+
+    let queued = json!([
+        {"action": "client.sidebar.toggle"},
+        select(json!({"session_id": NEW})),
+    ]);
+    run_queueing(queued, None).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
+
+    let queued = json!([select(json!({"session_id": NEW, "window_id": LATER_TAB}))]);
+    run_queueing(queued, None).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, LATER_TAB)));
+}
+
+/// What comes after it may count on it.
+#[tokio::test]
+async fn a_queued_action_that_fails_is_told_and_ends_the_queue() {
+    let rig = Rig::start("queue-fails", queueing).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+
+    let queued = json!([
+        select(json!({"session_id": NEW, "window_id": TAB})),
+        select(json!({"session_id": SESSION})),
+    ]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains(TAB), "{told}");
+    assert_eq!(rig.wm.shown(), None);
+}
+
+const ASIDE: &str = "block:00000000-0000-0000-0000-0000000000f3";
+
+/// What becomes of `BLOCK` while an action runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    Stays,
+    Closes,
+}
+
+/// A daemon that shows a tab of two panes, `BLOCK` and `ASIDE`, and the methods called on Rex
+/// that change it, each with its block. While an action runs, the focus moves to `ASIDE`.
+async fn distracted(name: &str, fate: Fate) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>) {
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let (noted, wm) = (changes.clone(), Arc::new(OnceLock::<FakeWm>::new()));
+    let (seen, ran) = (wm.clone(), AtomicBool::new(false));
+    let rig = Rig::start(name, move |method, payload| {
+        let block = match method {
+            "session.new_split" => &payload["anchor_id"],
+            "block.close" | "session.zoom_block" | "session.float_block" => &payload["block_id"],
+            _ => &Value::Null,
+        };
+        if !block.is_null() {
+            noted.lock().unwrap().push((method.into(), block.clone()));
+        }
+        match method {
+            "client.action" => {
+                // The user goes on to the other pane.
+                seen.get().unwrap().focus(Some(&block_class(ASIDE)));
+                ran.store(true, Ordering::SeqCst);
+                queueing(method, payload)
+            }
+            "session.view" if fate == Fate::Closes && ran.load(Ordering::SeqCst) => {
+                Answer::Ok(view(SESSION, TAB, &[ASIDE]))
+            }
+            "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, ASIDE])),
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    assert!(wm.set(rig.wm.clone()).is_ok());
+
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    let both = || rig.wm.classes(&workspace(SESSION, TAB)).len() == 2;
+    eventually("both panes", both).await;
+    (rig, changes)
+}
+
+#[tokio::test]
+async fn queued_pane_actions_act_on_the_pane_the_action_ran_on() {
+    let (rig, changes) = distracted("queue-pane", Fate::Stays).await;
+    let cases = [
+        ("pane.split.right", "session.new_split"),
+        ("pane.zoom", "session.zoom_block"),
+        ("pane.float", "session.float_block"),
+        ("pane.close", "block.close"),
+    ];
+    for (action, method) in cases {
+        rig.wm.focus(Some(&block_class(BLOCK)));
+        changes.lock().unwrap().clear();
+        let queued = json!([{"action": action}]);
+        run_queueing(queued, None).await.unwrap();
+        let expected = [(method.to_string(), json!(BLOCK))];
+        assert_eq!(*changes.lock().unwrap(), expected, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_queued_pane_action_fails_once_its_pane_is_gone() {
+    let (rig, changes) = distracted("queue-gone", Fate::Closes).await;
+    rig.wm.focus(Some(&block_class(BLOCK)));
+
+    let queued = json!([{"action": "pane.close"}]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains(BLOCK), "{told}");
+    assert_eq!(*changes.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_queued_pane_action_fails_if_the_action_ran_on_no_pane() {
+    let (rig, changes) = distracted("queue-paneless", Fate::Stays).await;
+    rig.wm.focus(None);
+
+    let queued = json!([{"action": "pane.close"}]);
+    let told = run_queueing(queued, None).await.unwrap_err().to_string();
+    assert!(told.contains("ran on no pane"), "{told}");
+    assert_eq!(*changes.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn an_action_on_a_host_shows_its_sessions() {
+    let attic = fake_rex(&scratch("queue-attic"), |method, payload| match method {
+        "session.attach_all" => Answer::Ok(json!({"sessions": []})),
+        _ => queueing(method, payload),
+    });
+    let rig = Rig::start("queue-host", move |method, payload| match method {
+        "hosts.list" => Answer::Ok(json!({"hosts": [
+            {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+        ]})),
+        "session.view" if payload["session_id"] == NEW => Answer::Refuse("session_not_found"),
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| {
+        let listing: Value = serde_json::from_str(listing).unwrap();
+        listing["hosts"][0] == json!({"label": "attic", "connected": true})
+    })
+    .await;
+
+    let queued = json!([select(json!({"session_id": NEW}))]);
+    run_queueing(queued, Some("attic")).await.unwrap();
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
+}
+
+/// Rex asks the client that ran the action, not the pane that owns its block.
+#[tokio::test]
+async fn another_client_has_the_daemon_show_a_session() {
+    let asks = |call: &str, action: &str| {
+        json!({"type": "client_perform_requested", "payload": {
+            "call_id": call, "action": action, "args": {"session_id": NEW}, "block_id": BLOCK,
+        }})
+    };
+    let events = vec![asks("2", "session.select"), asks("3", "pane.close")];
+    let (handler, replies) = asking(branch(), events);
+    let rig = Rig::start("perform-select", move |method, payload| match method {
+        "session.view" => unheard(method, payload),
+        "block.close" => panic!("Rex would hold it until the action ends"),
+        _ => handler(method, payload),
+    })
+    .await;
+
+    eventually("the replies", || replies.lock().unwrap().len() == 2).await;
+    let mut replies = replies.lock().unwrap().clone();
+    replies.sort_by_key(|reply| reply["call_id"].to_string());
+    assert_eq!(replies[0], json!({"call_id": "2", "result": null}));
+    assert_eq!(replies[1]["error"]["code"], "refused");
+    assert_eq!(rig.wm.shown(), Some(workspace(NEW, NEW_TAB)));
 }
 
 /// A list of hosts that names the configured server has the daemon connect to it twice.

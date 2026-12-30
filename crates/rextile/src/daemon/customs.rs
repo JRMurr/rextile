@@ -5,10 +5,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::timeout;
 
 use super::Daemon;
+use super::client_actions::Ran;
 use crate::actions::CustomAction;
 use crate::model::LOCAL;
 use rex_client::control::Control;
@@ -16,6 +17,9 @@ use rextile_pane::ipc::RunAction;
 
 /// How long a host may take to list its actions.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// What an action is told it was run from. Many queue what the client is to do only for this or a
+/// key, and call `client.perform` otherwise.
+const ORIGIN: &str = "palette";
 
 impl Daemon {
     /// Asks every host for its actions, apart from the daemon. One that doesn't answer in time is
@@ -42,7 +46,7 @@ impl Daemon {
     pub(super) async fn running(
         &self,
         RunAction { name, host }: RunAction,
-    ) -> Result<impl Future<Output = Result<Value>> + 'static> {
+    ) -> Result<impl Future<Output = Result<Ran>> + 'static> {
         let host = match &host {
             None => LOCAL,
             Some(label) => {
@@ -53,14 +57,19 @@ impl Daemon {
         let away = || format!("{} is away", self.name(host));
         let control = self.rex(host).with_context(away)?.clone();
 
-        let mut args = json!({"action": name});
+        let mut args = json!({"action": name, "origin": ORIGIN});
         // Without one, it runs on nothing in particular.
         let focused = self.focused_block().await.ok();
-        if let Some((session, block)) = focused.filter(|(s, _)| self.host_of(s) == host) {
+        let pane = focused.filter(|(s, _)| self.host_of(s) == host);
+        if let Some((session, block)) = &pane {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);
         }
-        Ok(async move { control.call("client.action", args).await })
+        let host = host.to_string();
+        Ok(async move {
+            let reply = control.call("client.action", args).await?;
+            Ok(Ran { host, pane, reply })
+        })
     }
 }
 

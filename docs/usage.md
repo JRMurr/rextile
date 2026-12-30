@@ -24,5 +24,17 @@ Rex's config are in `rextile menu` and the DUX shell launcher. When one
 floating window: type to answer or filter, Enter to confirm, Tab to tick one of several, Escape to
 cancel. Item icons aren't shown, and `rex.server` finds no other servers.
 
+An action can have rextile do these with `rex.client.queue`, and `session.select` with
+`rex.client.perform` too. Others are skipped.
+
+| Client action | What it does |
+| --- | --- |
+| `session.select` | Shows a session, or its tab `window_id` |
+| `session.undo_close` | Brings back the pane closed last |
+| `pane.split`, `pane.split.right` and so on | Opens a shell beside the action's pane. There is no `auto` |
+| `pane.close`, `pane.zoom`, `pane.float` | Closes, zooms or floats the action's pane |
+
+The action's pane is the one that had the focus when the action started.
+
 rextile doesn't run keys bound with `rex.bind`. Bind `rextile run <action>` in your window manager
 instead.
