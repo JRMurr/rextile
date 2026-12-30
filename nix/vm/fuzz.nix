@@ -33,6 +33,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-fuzz";
+  # In seconds. The default of an hour would end the nightly run before its traces are copied.
+  globalTimeout = 2 * 60 * 60;
 
   nodes.machine = {
     imports = [ base.machine ];
