@@ -13,13 +13,19 @@ use rex_client::{
     control::{Block, Control, Refusal},
     cp, data,
 };
-use rextile_vt::drag::Cell;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::mount::{self, Mount};
+
+/// A cell, counted from 0 at the top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub x: u16,
+    pub y: u16,
+}
 
 pub(crate) const FILE: &str = "file";
 const DIRECTORY: &str = "directory";

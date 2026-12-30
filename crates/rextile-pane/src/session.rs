@@ -11,8 +11,6 @@ use rextile_wm::model::{Labels, View};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-const TITLE_CHANGED: &str = "title_changed";
-
 /// How long to look for a block that left its session: Rex tells a tab's move as a close, and
 /// may do so before the other session has it.
 const MOVING_TIME: Duration = Duration::from_secs(1);
@@ -64,31 +62,9 @@ async fn holder(control: &Control, block: &Block) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// What an event changes about the title.
-#[derive(Debug, PartialEq)]
-pub enum Change {
-    /// The session's view moved on; labels may have changed.
-    Labels,
-    /// The program set a title.
-    Program(String),
-}
-
-pub fn change(event: &Value, block: &Block) -> Option<Change> {
-    match Event::of(event) {
-        Event::ViewChanged { session, .. } if session == block.session => Some(Change::Labels),
-        Event::Block {
-            session,
-            block: event,
-        } if session == block.session => {
-            if event.block != block.id || event.name != TITLE_CHANGED {
-                return None;
-            }
-            Some(Change::Program(
-                event.payload["title"].as_str()?.to_string(),
-            ))
-        }
-        _ => None,
-    }
+/// Whether the block's labels may have changed: its session's view moved on.
+pub fn relabels(event: &Value, block: &Block) -> bool {
+    matches!(Event::of(event), Event::ViewChanged { session, .. } if session == block.session)
 }
 
 pub async fn labels(control: &Control, block: &Block) -> Result<Option<Labels>> {
@@ -113,35 +89,13 @@ mod tests {
         json!({"type": "session_event", "payload": {"session_id": session, "event": inner}})
     }
 
-    fn title_changed(block: &str, title: &str) -> Value {
-        json!({"type": "block_event", "payload": {
-            "block_id": block, "creator_name": "com.superlogical.terminal",
-            "name": "title_changed", "payload": {"title": title},
-        }})
-    }
-
-    #[test]
-    fn title_events_for_this_block_change_the_title() {
-        let event = session_event("session:a", title_changed("block:1", "vim"));
-        assert_eq!(
-            change(&event, &block()),
-            Some(Change::Program("vim".into()))
-        );
-
-        let other_block = session_event("session:a", title_changed("block:2", "vim"));
-        assert_eq!(change(&other_block, &block()), None);
-
-        let other_session = session_event("session:b", title_changed("block:1", "vim"));
-        assert_eq!(change(&other_session, &block()), None);
-    }
-
     #[test]
     fn view_changes_reread_labels() {
         let event = session_event(
             "session:a",
             json!({"type": "session_view_changed", "payload": {"revision": 9}}),
         );
-        assert_eq!(change(&event, &block()), Some(Change::Labels));
-        assert_eq!(change(&json!({"type": "server_shutdown"}), &block()), None);
+        assert!(relabels(&event, &block()));
+        assert!(!relabels(&json!({"type": "server_shutdown"}), &block()));
     }
 }

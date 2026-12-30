@@ -79,16 +79,15 @@ impl Steady {
         next
     }
 
-    /// Resume the dropped stream, or open one for `block`. `begin` reads the start of a new one,
-    /// and what it makes of that is given. After a failure, the next try is due later each time.
-    pub async fn open<T>(
+    /// Resume the dropped stream, or open one for `block`. Gives the nonce of a new one.
+    /// After a failure, the next try is due later each time.
+    pub async fn open(
         &mut self,
         server: &Server,
         control: &Control,
         block: &Block,
-        begin: impl AsyncFnOnce(&mut Stream) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let opened = self.try_open(server, control, block, begin).await;
+    ) -> Result<Option<u64>> {
+        let opened = self.try_open(server, control, block).await;
         if opened.is_ok() {
             self.delay = FIRST_RETRY;
         } else {
@@ -98,13 +97,12 @@ impl Steady {
         opened
     }
 
-    async fn try_open<T>(
+    async fn try_open(
         &mut self,
         server: &Server,
         control: &Control,
         block: &Block,
-        begin: impl AsyncFnOnce(&mut Stream) -> Result<T>,
-    ) -> Result<Option<T>> {
+    ) -> Result<Option<u64>> {
         if let Some(resume) = self.resume {
             // Refused when Rex no longer has it, as after a restart.
             if let Ok(stream) = Stream::resume(server, resume).await? {
@@ -114,10 +112,10 @@ impl Steady {
             self.resume = None;
         }
 
-        let mut stream = Stream::open(server, control, block).await?;
-        let begun = begin(&mut stream).await?;
+        let stream = Stream::open(server, control, block).await?;
+        let nonce = stream.nonce;
         self.stream = Some(stream);
-        Ok(Some(begun))
+        Ok(Some(nonce))
     }
 
     /// Have a new stream opened at once, as for a block that is in another session now.

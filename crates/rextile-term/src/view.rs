@@ -17,13 +17,12 @@ use gpui::{
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::{
-    drag::{Gives, Part},
+    drag::{Cell, Gives, Part},
     leader::Binding,
 };
 use rextile_vt::{
     arrival::Arrival,
     copying::{Copying, Direction},
-    drag::Cell,
     grid::{
         Beat, ClipboardLocation, Copy, Did, Focus, Grid, Rule, Ruled, ScrollViewport, Size,
         Underline,

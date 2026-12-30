@@ -8,6 +8,7 @@ mod listing;
 mod menu;
 mod prompt;
 mod status;
+mod tty;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use rextile_pane::ipc::{
     SendWindow, Side,
 };
 use rextile_pane::operate;
-use rextile_vt::{title, tty};
+use rextile_vt::title;
 #[cfg(test)]
 use rextile_wm::testing;
 use rextile_wm::{changes, model, wm};

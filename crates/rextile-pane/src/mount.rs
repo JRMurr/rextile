@@ -54,9 +54,9 @@ pub(crate) async fn show(
         .arg(serde_json::to_string(items)?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // The screen is the pane's program's.
+        // What went wrong is told on stdout.
         .stderr(Stdio::null())
-        // Ghostty hangs up the pane's whole group when its window closes.
+        // Ctrl-C where rextile-term was started isn't for it.
         .process_group(0)
         .spawn();
     let mut mount = match started {

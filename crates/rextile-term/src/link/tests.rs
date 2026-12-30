@@ -121,6 +121,33 @@ async fn sizes_the_block_shows_it_and_types_into_it() {
     called(&calls, ("resize", resized)).await;
 }
 
+/// Rex refuses what is typed before the session is attached, and typing would then be stuck.
+#[tokio::test]
+async fn what_is_typed_while_a_window_connects_waits_for_it() {
+    let attached = AtomicBool::new(false);
+    let hold = |_| Play::Hold(Vec::new());
+    let (ends, calls) = answering("term-types-early", hold, move |method, payload| {
+        // The first call once attached.
+        if method == "session.own_block" {
+            attached.store(true, Ordering::Relaxed);
+        }
+        let types = method == "block.method" && payload["method"] == "write";
+        (types && !attached.load(Ordering::Relaxed)).then(|| Answer::Refuse("not_attached"))
+    });
+    let typing = async {
+        while !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "write")
+        {
+            ends.input.send(Input::Typed("x".into())).unwrap();
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(PATIENCE, typing).await.expect("a key to arrive");
+}
+
 /// A swipe on a touchpad tells of more turns than there is time to ask Rex one by one.
 #[tokio::test]
 async fn what_piled_up_is_typed_at_once() {
@@ -171,10 +198,12 @@ async fn the_block_takes_the_window_s_colors() {
     called(&calls, ("set_theme", light)).await;
 }
 
+/// Also when it can't be resumed at first.
 #[tokio::test]
 async fn a_dropped_stream_goes_on() {
     let (mut ends, _) = linked("term-resumes", |nth| match nth {
         0 => Play::Cut(b"before".to_vec()),
+        1 => Play::HangUp,
         _ => Play::Hold(b" after".to_vec()),
     });
     let mut shown = Vec::new();
@@ -352,7 +381,7 @@ async fn a_shell_elsewhere_is_sent_dropped_files() {
         0 => Play::Hold(Vec::new()),
         _ => Play::Take(file.clone(), OK),
     };
-    let (mut ends, _) = answering("term-drop-away", script, shell(Some("host:studio")));
+    let (mut ends, _) = answering("term-drop-shell", script, shell(Some("host:studio")));
     // The folder can't be sent; what comes before it is.
     drop_on(&mut ends, vec![dir.join("plan.txt"), dir.clone()]).await;
     let told = async {
@@ -560,6 +589,8 @@ async fn dropped_on(
         (name == "drop").then(|| Answer::Ok(wants.clone()))
     });
     while !matches!(next(&mut ends).await, Update::Part(_)) {}
+    // The script counts on the block's stream coming before a file's.
+    while next(&mut ends).await != Update::Live(true) {}
     (ends, calls)
 }
 
@@ -793,7 +824,7 @@ impl Shown {
         let numbers = text
             .lines()
             .filter_map(|line| line.strip_prefix("counted-"));
-        numbers.map(|number| number.parse().unwrap()).collect()
+        numbers.filter_map(|number| number.parse().ok()).collect()
     }
 }
 
@@ -823,11 +854,15 @@ async fn dropped_connections_lose_nothing() {
     // Dropped while quiet, the stream resumes: what is written while away follows, once.
     let (started, drops) = (shown.started, shown.drops);
     network.cut();
+    while shown.drops == drops {
+        shown.take(next(&mut ends).await);
+    }
     std::fs::write(go, "").unwrap();
     shown.has(&mut ends, "counted-200").await;
-    assert!(shown.drops > drops, "the drop went unseen");
     assert_eq!(shown.started, started, "started anew, not resumed");
-    let counted = shown.counted();
+    let mut counted = shown.counted();
+    // It may have come in part.
+    counted.pop();
     assert!(
         counted.iter().copied().eq(1..=counted.len() as u32),
         "{counted:?}"
@@ -847,8 +882,8 @@ async fn dropped_connections_lose_nothing() {
 #[tokio::test]
 #[ignore = "needs rex; the term-rex check runs it"]
 async fn what_is_typed_while_a_tab_moves_arrives() {
-    const KEYS: usize = 150;
-    const MOVED_AT: usize = 50;
+    /// Before the move, and again after it.
+    const KEYS: usize = 50;
 
     let dir = scratch("term-rex-moves");
     let (_rex, endpoint, control) = real_rex(&dir).await;
@@ -870,24 +905,29 @@ async fn what_is_typed_while_a_tab_moves_arrives() {
 
     let mut ends = follow(Server::parse(&endpoint), block, SIZE, theme(""));
     while next(&mut ends).await != Update::Live(true) {}
-    let mut moved = None;
-    let keys: String = ('a'..='z').cycle().take(KEYS).collect();
-    for (at, key) in keys.chars().enumerate() {
-        if at == MOVED_AT {
+    let mut moving = None;
+    let mut keys = String::new();
+    let mut after = 0;
+    while after < KEYS {
+        if keys.len() == KEYS {
             let (control, transfer) = (control.clone(), transfer.clone());
-            moved = Some(tokio::spawn(async move {
+            moving = Some(tokio::spawn(async move {
                 control
                     .call::<Value>("session.transfer_window", transfer)
                     .await
+                    .unwrap();
             }));
         }
+        let key = char::from(b'a' + (keys.len() % 26) as u8);
+        keys.push(key);
         ends.input.send(Input::Typed(key.into())).unwrap();
         tokio::time::sleep(Duration::from_millis(5)).await;
+        after += usize::from(moving.as_ref().is_some_and(|moving| moving.is_finished()));
     }
-    moved.unwrap().await.unwrap().unwrap();
+    moving.unwrap().await.unwrap();
 
     let arrived = async {
-        while std::fs::read_to_string(&typed).unwrap_or_default().len() < KEYS {
+        while std::fs::read_to_string(&typed).unwrap_or_default().len() < keys.len() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

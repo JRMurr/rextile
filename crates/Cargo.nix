@@ -27751,7 +27751,6 @@ let
               "io-std"
               "io-util"
               "process"
-              "signal"
               "time"
               "sync"
             ];
@@ -28015,7 +28014,6 @@ let
         localCrate = "/rextile-vt";
         dependencies = [
           "anyhow"
-          "crossterm"
           "ghostty-vt"
           {
             name = "ghostty-vt-sys";
