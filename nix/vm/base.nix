@@ -217,4 +217,49 @@ in
         machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
         machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * PATIENCE)
   '';
+
+  # Helpers to drag with the mouse, on Hyprland. Goes after the prelude.
+  dragging = ''
+    DRAG_STEPS = 12
+    QEMU_AXIS_MAX = 0x7FFF
+    # The first file's icon, from Thunar's corner.
+    FIRST_ICON = (239, 111)
+
+    def window(matches):
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        return next((c for c in clients if matches(c)), None)
+
+    def thunar():
+        return window(lambda c: c["class"] == "thunar")
+
+    def empty_part(target):
+        (x, y), (width, height) = target["at"], target["size"]
+        return x + width * 2 // 3, y + height * 2 // 3
+
+    def mouse(*events):
+        assert machine.qmp_client
+        # Typed as if all arguments were strings.
+        machine.qmp_client.send("input-send-event", {"events": list(events)})  # ty: ignore[invalid-argument-type]
+
+    def move(x, y):
+        """Not with Hyprland's cursor.move: it leaves out an event that GTK waits for."""
+        mouse(*(
+            {"type": "abs", "data": {"axis": axis, "value": at * QEMU_AXIS_MAX // size}}
+            for axis, at, size in [("x", x, MONITOR_WIDTH), ("y", y, MONITOR_HEIGHT)]
+        ))
+
+    def left_button(down):
+        mouse({"type": "btn", "data": {"button": "left", "down": down}})
+
+    def drag(start, end, before_drop=lambda: None):
+        move(*start)
+        time.sleep(SLOW)
+        left_button(down=True)
+        for step in range(1, DRAG_STEPS + 1):
+            move(*(a + (b - a) * step // DRAG_STEPS for a, b in zip(start, end)))
+            time.sleep(0.2 * SLOW)
+        time.sleep(SLOW)
+        before_drop()
+        left_button(down=False)
+  '';
 }

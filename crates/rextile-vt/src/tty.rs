@@ -39,3 +39,13 @@ impl Drop for RawMode {
 pub fn size() -> Result<(u16, u16)> {
     Ok(crossterm::terminal::size()?)
 }
+
+/// The width and height of a cell in pixels, if the terminal tells.
+pub fn cell() -> Option<(u32, u32)> {
+    let size = crossterm::terminal::window_size().ok()?;
+    let cell = (
+        size.width.checked_div(size.columns)?,
+        size.height.checked_div(size.rows)?,
+    );
+    (cell.0 > 0 && cell.1 > 0).then(|| (cell.0.into(), cell.1.into()))
+}

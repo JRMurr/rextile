@@ -30,6 +30,7 @@ let
     hyprland = ./hyprland.nix;
     mouse = ./mouse.nix;
     open = ./open.nix;
+    rexkit = ./rexkit.nix;
     ssh = ./ssh.nix;
     sway = ./sway.nix;
     viewer = ./viewer.nix;

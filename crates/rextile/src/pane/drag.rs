@@ -10,7 +10,7 @@ use rex_client::{
     Server,
     control::{Block, Control},
 };
-use rextile_pane::drag::{self as files, FILE_SCHEME, News, Offer, Place, Role, path};
+use rextile_pane::drag::{self as files, FILE_SCHEME, Gives, News, Offer, Part, Takes, path};
 use rextile_vt::drag::{self, Cell, End, Event, Files, Verdict};
 use tokio::sync::mpsc;
 
@@ -33,8 +33,8 @@ pub enum Outcome {
 pub struct Drags {
     server: Server,
     outcomes: mpsc::UnboundedSender<Outcome>,
-    /// `None` for a block without files to drag.
-    place: Option<Place>,
+    /// `None` for a block that neither has files to drag nor takes any.
+    part: Option<Part>,
     /// The drag that began in this pane.
     own: Option<Offer>,
     /// What another app's drag has.
@@ -49,7 +49,7 @@ impl Drags {
         let drags = Self {
             server,
             outcomes,
-            place: None,
+            part: None,
             own: None,
             over: Files::None,
             drop: None,
@@ -57,30 +57,38 @@ impl Drags {
         (drags, received)
     }
 
-    /// Learn whether the block has files to drag.
+    /// Learn whether the block has files to drag, or takes some.
     pub async fn look(&mut self, control: &Control, block: &Block) -> Result<()> {
         let part = files::part(&self.server, control, block).await?;
-        let part = part.filter(|part| part.role == Role::Browser);
-        self.place = part.map(|part| part.place);
+        self.part = part.filter(|part| part.gives == Gives::Files || part.takes != Takes::Paths);
         Ok(())
     }
 
     /// What has the local terminal take part, after each reset.
     pub fn setup(&self) -> Vec<u8> {
-        match self.place {
-            Some(_) => [drag::OFFER_DRAGS, drag::TAKE_DROPS].concat(),
-            None => Vec::new(),
-        }
+        let Some(part) = self.part else {
+            return Vec::new();
+        };
+        let offers = match part.gives {
+            Gives::Files => drag::OFFER_DRAGS,
+            Gives::Nothing => &[],
+        };
+        let takes = match part.takes {
+            Takes::Copies | Takes::Files => drag::TAKE_DROPS,
+            Takes::Paths => &[],
+        };
+        [offers, takes].concat()
     }
 
     /// Act on what the terminal tells. Gives the answer to it.
     pub fn event(&mut self, event: Event, control: &Control, block: &Block) -> Vec<u8> {
-        let Some(place) = self.place else {
+        let Some(part) = self.part else {
             return Vec::new();
         };
         match event {
+            Event::Grabbed(_) if part.gives == Gives::Nothing => {}
             Event::Grabbed(at) => {
-                let files = self.files(place, control, block);
+                let files = self.files(part, control, block);
                 let news = self.news();
                 self.spawn(async move {
                     let offer = files.grab(at, news).await?;
@@ -115,7 +123,7 @@ impl Drags {
                 let Some((at, list)) = self.drop.take() else {
                     return Vec::new();
                 };
-                let files = self.files(place, control, block);
+                let files = self.files(part, control, block);
                 self.spawn(async move {
                     let said = files.put(Some(at), &dropped(&list)).await?;
                     Ok(said.map(Outcome::Say))
@@ -155,12 +163,13 @@ impl Drags {
         }
     }
 
-    fn files(&self, place: Place, control: &Control, block: &Block) -> files::Files {
+    fn files(&self, part: Part, control: &Control, block: &Block) -> files::Files {
         files::Files {
             control: control.clone(),
             block: block.clone(),
             server: self.server.clone(),
-            place,
+            place: part.place,
+            takes: part.takes,
         }
     }
 

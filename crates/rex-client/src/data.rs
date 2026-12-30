@@ -190,7 +190,30 @@ pub async fn upload(
         "size": bytes.len(),
     });
     let reply: TicketReply = control.terminal(block, "upload_begin", args).await?;
-    let hello = wire::hello(&reply.decode()?);
+    put(server, &reply, bytes).await
+}
+
+/// Send a block what it asked for by one of its data refs.
+pub async fn deliver(
+    server: &Server,
+    control: &Control,
+    block: &Block,
+    data_ref: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    let args = serde_json::json!({
+        "session_id": block.session,
+        "block_id": block.id,
+        "data_ref_id": data_ref,
+        "subprotocol": BYTES_PROTOCOL,
+    });
+    let reply: TicketReply = control.call("data.connect", args).await?;
+    put(server, &reply, bytes).await
+}
+
+/// Send a file's bytes to where a ticket leads.
+async fn put(server: &Server, ticket: &TicketReply, bytes: &[u8]) -> Result<()> {
+    let hello = wire::hello(&ticket.decode()?);
     let greet = |websocket| greet(websocket, hello.clone());
     let (websocket, answer) = server.reach(PATH, BYTES_PROTOCOL, greet).await?;
     if let Answer::Reject(reject) = answer {

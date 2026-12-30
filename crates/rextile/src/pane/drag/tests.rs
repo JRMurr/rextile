@@ -10,6 +10,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
 use rex_client::control::Role;
+use rextile_pane::drag::Place;
 use serde_json::{Value, json};
 
 const AT: Cell = Cell { x: 5, y: 2 };
@@ -34,11 +35,24 @@ fn block() -> Block {
 
 /// A file browser's pane, with `NOTES` under the pointer.
 async fn rig(name: &str, place: Place) -> Rig {
+    let browser = json!({
+        "block_id": "block:1", "creator_name": "com.superlogical.fs",
+        "drag": true, "drop": ["file", "directory"],
+    });
+    let mut rig = listed(name, browser).await;
+    let part = rig.drags.part.as_mut().unwrap();
+    assert_eq!(part.place, Place::Here);
+    part.place = place;
+    rig
+}
+
+/// The pane of a block that Rex lists as `listed`.
+async fn listed(name: &str, listed: Value) -> Rig {
     let calls = Calls::default();
     let seen = calls.clone();
     let endpoint = fake_rex(&scratch(name), move |method, payload| {
         if method == "session.list_blocks" {
-            return Answer::Ok(json!({"blocks": [{"block_id": "block:1", "drag": true}]}));
+            return Answer::Ok(json!({"blocks": [listed]}));
         }
         let asked = payload["method"].as_str().unwrap_or(method).to_string();
         let args = payload["args"].clone();
@@ -58,8 +72,6 @@ async fn rig(name: &str, place: Place) -> Rig {
     let (control, _events) = Control::subscribe(&server, Role::Other).await.unwrap();
     let (mut drags, outcomes) = Drags::new(server);
     drags.look(&control, &block()).await.unwrap();
-    assert_eq!(drags.place, Some(Place::Here));
-    drags.place = Some(place);
     Rig {
         drags,
         outcomes,
@@ -87,6 +99,19 @@ impl Rig {
         );
         self.tell(Event::Data(list.into()));
         assert_eq!(self.tell(Event::Data(vec![])), "\x1b]72;t=r:o=1\x1b\\");
+    }
+
+    /// The arguments of the first drop that the block is told of.
+    async fn taken(&self) -> Value {
+        let told = async {
+            loop {
+                if let Some(args) = self.asked("drop").pop() {
+                    return args;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        timeout(PATIENCE, told).await.expect("a drop")
     }
 
     fn asked(&self, method: &str) -> Vec<Value> {
@@ -206,15 +231,31 @@ async fn rex_takes_files_dropped_on_this_machine() {
     let mut rig = rig("drop-here", Place::Here).await;
     rig.drop_files("# from Thunar\r\nfile:///home/ada/new%20plan.txt\r\n");
     let items = json!([{"kind": "file", "name": "new plan.txt", "path": "/home/ada/new plan.txt"}]);
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    while rig.asked("drop").is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "no drop");
-        tokio::task::yield_now().await;
-    }
     assert_eq!(
-        rig.asked("drop"),
-        [json!({"at": {"x": 5, "y": 2}, "items": items})]
+        rig.taken().await,
+        json!({"at": {"x": 5, "y": 2}, "items": items})
     );
+}
+
+#[tokio::test]
+async fn a_block_can_take_files_and_have_none_to_drag() {
+    let table =
+        json!({"block_id": "block:1", "creator_name": "com.example.table", "drop": ["file"]});
+    let mut rig = listed("drop-table", table).await;
+    assert_eq!(rig.drags.setup(), drag::TAKE_DROPS);
+    rig.tell(Event::Grabbed(AT));
+    rig.drop_files("file:///home/ada/plan.txt\r\n");
+    assert_eq!(rig.taken().await["items"][0]["path"], "/home/ada/plan.txt");
+    assert!(rig.asked("drag").is_empty());
+}
+
+#[tokio::test]
+async fn a_shell_takes_no_part_in_drags() {
+    let shell = json!({
+        "block_id": "block:1", "creator_name": "com.superlogical.terminal", "drop": ["file"],
+    });
+    let rig = listed("drop-shell", shell).await;
+    assert!(rig.drags.setup().is_empty());
 }
 
 #[tokio::test]

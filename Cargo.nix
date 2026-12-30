@@ -27914,6 +27914,7 @@ let
             features = [ "derive" ];
           }
           "serde_json"
+          "tar"
           {
             name = "tokio";
             packageId = "tokio";

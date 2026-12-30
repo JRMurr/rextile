@@ -9,7 +9,7 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-use crate::link::{Cells, Ends, HELD, Input, Update};
+use crate::link::{Cells, Ends, Extent, HELD, Input, Update};
 
 const TERM: &str = "xterm-256color";
 const READ: usize = 8 << 10;
@@ -31,8 +31,8 @@ pub fn run(program: &[String], size: Cells, theme: Theme) -> Result<Ends> {
     let (screen, keys) = pty.into_split();
     let (updates, received) = mpsc::channel(HELD);
     let (input, asked) = mpsc::unbounded_channel();
-    let (sized, size) = watch::channel(size);
-    let (columns, rows) = *size.borrow();
+    let (sized, size) = watch::channel(Extent::from(size));
+    let (columns, rows) = size.borrow().cells;
     let start = blank(columns, rows)?;
     tokio::spawn(async move {
         // Fails once the window is gone.
@@ -81,7 +81,7 @@ struct Local {
     /// Killed with this.
     child: Child,
     keys: OwnedWritePty,
-    size: watch::Receiver<Cells>,
+    size: watch::Receiver<Extent>,
     asked: mpsc::UnboundedReceiver<Input>,
 }
 
@@ -95,7 +95,7 @@ impl Local {
                     if resized.is_err() {
                         return;
                     }
-                    let (columns, rows) = *self.size.borrow_and_update();
+                    let (columns, rows) = self.size.borrow_and_update().cells;
                     let _ = self.keys.resize(Size::new(rows, columns));
                     continue;
                 }
@@ -166,7 +166,7 @@ mod tests {
         let first = written(&mut ends, "/dev/pts").await;
         assert!(first.contains("7 90"), "{first}");
 
-        ends.size.send_replace((40, 5));
+        ends.size.send_replace((40, 5).into());
         tokio::time::sleep(Duration::from_millis(100)).await;
         ends.input.send(Input::Typed("\r".into())).unwrap();
         let then = written(&mut ends, "5 40").await;

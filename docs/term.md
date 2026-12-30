@@ -53,8 +53,9 @@ A paste that could run at once, such as several lines in a program that doesn't 
 for `Enter`; `Escape` cancels it.
 
 Pasting an image puts it on the pane's machine and types its path, which is how Claude Code there
-takes one. Files dropped on a pane go the same way, and those dropped on Rex's file browser are
-copied to its folder; pasting files copied in a file manager does the same.
+takes one. Files dropped on a pane go the same way; pasting files copied in a file manager does the
+same. Rex's file browser copies them to its folder. Any other block that takes files, such as Rex's
+viewer or a plugin's, is given them, and those of another machine are sent, up to 100 MiB each.
 
 ## Copy mode
 

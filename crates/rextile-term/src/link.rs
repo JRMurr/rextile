@@ -17,7 +17,7 @@ use rex_client::{
 };
 use rextile_pane::{
     call::Call,
-    drag::{Files, News, Offer, Part, Place, Role as Drags, part},
+    drag::{Files, News, Offer, Part, Place, Takes, part},
     ipc::{self, Open, Request},
     leader::{self, Binding, Chosen},
     operate::{Asked as Tasks, Task},
@@ -113,18 +113,31 @@ pub enum Input {
 /// Columns and rows.
 pub type Cells = (u16, u16);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    pub cells: Cells,
+    /// A cell's width and height in pixels, once known.
+    pub cell: Option<(u32, u32)>,
+}
+
+impl From<Cells> for Extent {
+    fn from(cells: Cells) -> Self {
+        Self { cells, cell: None }
+    }
+}
+
 /// A window's ends of the link.
 pub struct Ends {
     pub updates: mpsc::Receiver<Update>,
     pub input: mpsc::UnboundedSender<Input>,
-    pub size: watch::Sender<Cells>,
+    pub size: watch::Sender<Extent>,
     pub theme: watch::Sender<Theme>,
 }
 
 /// How the window shows the block.
 #[derive(Clone)]
 struct Looks {
-    size: watch::Receiver<Cells>,
+    size: watch::Receiver<Extent>,
     theme: watch::Receiver<Theme>,
 }
 
@@ -132,7 +145,7 @@ struct Looks {
 pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
     let (updates, received) = mpsc::channel(HELD);
     let (input, asked) = mpsc::unbounded_channel();
-    let (sized, size) = watch::channel(size);
+    let (sized, size) = watch::channel(Extent::from(size));
     let (themed, theme) = watch::channel(theme);
     let looks = Looks { size, theme };
     let (control, to) = watch::channel(None);
@@ -310,12 +323,13 @@ impl Asker {
         data::upload(&self.server, control, &block, name, bytes).await
     }
 
-    fn files(&self, control: Control, place: Place) -> Files {
+    fn files(&self, control: Control, part: Part) -> Files {
         Files {
             control,
             block: self.block.borrow().clone(),
             server: self.server.clone(),
-            place,
+            place: part.place,
+            takes: part.takes,
         }
     }
 
@@ -325,7 +339,7 @@ impl Asker {
             return;
         };
         let (news, mut told) = mpsc::unbounded_channel();
-        match self.files(control, part.place).grab(at, news).await {
+        match self.files(control, part).grab(at, news).await {
             Ok(Some(found)) => {
                 // Fails if the drag is over, which stops what the offer has.
                 if let Err(late) = offer.send(found) {
@@ -347,13 +361,12 @@ impl Asker {
         self.tell(Update::Copied).await;
     }
 
-    /// Give the block files dropped at `at`: a browser copies them, any other program gets their
-    /// paths.
+    /// Give the block files dropped at `at`, or their paths to the program in it.
     async fn put(&self, control: Control, at: Option<Cell>, files: &[PathBuf]) -> Result<Update> {
         let part = *self.part.borrow();
         let part = part.context("Rex doesn't tell where the pane is")?;
-        if part.role == Drags::Browser {
-            let said = self.files(control, part.place).put(at, files).await?;
+        if part.takes != Takes::Paths {
+            let said = self.files(control, part).put(at, files).await?;
             return Ok(said.map_or(Update::Sent(Upload::Done), Update::Said));
         }
 
@@ -432,7 +445,7 @@ async fn read_file(file: &Path) -> Result<(String, Vec<u8>)> {
 }
 
 /// Tell the daemon of the window's new sizes, where the window manager doesn't.
-async fn tell_resizes(mut size: watch::Receiver<Cells>) {
+async fn tell_resizes(mut size: watch::Receiver<Extent>) {
     if !wm::find().is_ok_and(|wm| wm.misses_resizes()) {
         return;
     }
@@ -451,7 +464,7 @@ async fn tell_resizes(mut size: watch::Receiver<Cells>) {
 async fn take_tasks(
     block: String,
     updates: mpsc::WeakSender<Update>,
-    mut size: watch::Receiver<Cells>,
+    mut size: watch::Receiver<Extent>,
 ) {
     let mut asked = Tasks::of(block);
     let pass = async {
@@ -478,9 +491,8 @@ async fn claim(control: &Control, block: &Block, looks: &Looks) -> Result<()> {
     let owned = json!({"session_id": block.session, "block_ids": [block.id]});
     control.call::<Value>("session.own_block", owned).await?;
 
-    let (columns, rows) = *looks.size.borrow();
-    let size = json!({"columns": columns, "rows": rows});
-    control.terminal::<Value>(block, "resize", size).await?;
+    let Extent { cells, cell } = *looks.size.borrow();
+    control.resize(block, cells, cell).await?;
     // Rex answers programs that ask for the colors.
     let colors = colors(&looks.theme.borrow());
     control

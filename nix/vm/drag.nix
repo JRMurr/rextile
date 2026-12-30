@@ -75,6 +75,7 @@ pkgs.testers.runNixOSTest {
     in
     ''
       ${base.prelude}
+      ${base.dragging}
       start_session()
       wait_for_daemon()
 
@@ -91,21 +92,9 @@ pkgs.testers.runNixOSTest {
       OUTBOX = "/tmp/outbox"
       INBOX = "/tmp/inbox"
       DISK_BYTES = 11 << 20
-      DRAG_STEPS = 12
-      MONITOR_HEIGHT = 800
-      QEMU_AXIS_MAX = 0x7FFF
-      # The first file's icon, from Thunar's corner.
-      FIRST_ICON = (239, 111)
-
-      def window(matches):
-          clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-          return next((c for c in clients if matches(c)), None)
 
       def browser():
           return window(lambda c: c["class"].startswith("dev.rextile.b") and OUTBOX in c["title"])
-
-      def thunar():
-          return window(lambda c: c["class"] == "thunar")
 
       def fill_outbox():
           machine.succeed(
@@ -124,8 +113,11 @@ pkgs.testers.runNixOSTest {
           fill_outbox()
           on_server = f"as-user rex -S {server} --autostart=false"
           machine.succeed(f"{on_server} new files")
+          shell = json.loads(machine.succeed(f"{on_server} block ls -s files --json"))["blocks"][0]["block_id"]
           options = json.dumps({"working_dir": OUTBOX})
           machine.succeed(f"{on_server} block new -s files {BROWSER} '{options}'")
+          # Its window may open late, and move the others during a drag.
+          machine.succeed(f"{on_server} block close {shell}")
           machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
           rextile("show files")
           wait_for(browser, "the browser", 60)
@@ -136,36 +128,6 @@ pkgs.testers.runNixOSTest {
           wait_for(thunar, "Thunar", 60)
           # Neither tells when it has drawn its files.
           time.sleep(3 * SLOW)
-
-      def empty_part(target):
-          (x, y), (width, height) = target["at"], target["size"]
-          return x + width * 2 // 3, y + height * 2 // 3
-
-      def mouse(*events):
-          assert machine.qmp_client
-          # Typed as if all arguments were strings.
-          machine.qmp_client.send("input-send-event", {"events": list(events)})  # ty: ignore[invalid-argument-type]
-
-      def move(x, y):
-          """Not with Hyprland's cursor.move: it leaves out an event that GTK waits for."""
-          mouse(*(
-              {"type": "abs", "data": {"axis": axis, "value": at * QEMU_AXIS_MAX // size}}
-              for axis, at, size in [("x", x, MONITOR_WIDTH), ("y", y, MONITOR_HEIGHT)]
-          ))
-
-      def left_button(down):
-          mouse({"type": "btn", "data": {"button": "left", "down": down}})
-
-      def drag(start, end, before_drop=lambda: None):
-          move(*start)
-          time.sleep(SLOW)
-          left_button(down=True)
-          for step in range(1, DRAG_STEPS + 1):
-              move(*(a + (b - a) * step // DRAG_STEPS for a, b in zip(start, end)))
-              time.sleep(0.2 * SLOW)
-          time.sleep(SLOW)
-          before_drop()
-          left_button(down=False)
 
       def block_of(source):
           return "block:" + source["class"].removeprefix("dev.rextile.b")

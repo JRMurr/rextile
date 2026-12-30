@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -99,9 +100,15 @@ async fn sizes_the_block_shows_it_and_types_into_it() {
     ends.input.send(Input::Typed("ls\r".into())).unwrap();
     called(&calls, ("write", json!({"data": "ls\r"}))).await;
 
-    ends.size.send_replace((100, 30));
+    ends.size.send_replace(Extent {
+        cells: (100, 30),
+        cell: Some((10, 21)),
+    });
     ends.input.send(Input::Claim).unwrap();
-    called(&calls, ("resize", json!({"columns": 100, "rows": 30}))).await;
+    let resized = json!({
+        "columns": 100, "rows": 30, "cell_width_px": 10, "cell_height_px": 21,
+    });
+    called(&calls, ("resize", resized)).await;
 }
 
 /// A swipe on a touchpad tells of more turns than there is time to ask Rex one by one.
@@ -297,7 +304,11 @@ async fn a_block_is_followed_to_the_session_its_tab_moves_to() {
 
 /// A shell whose machine is reached at `host`: `None` for the server's own.
 fn shell(host: Option<&str>) -> impl Fn(&str, &Value) -> Option<Answer> + use<> {
-    let blocks = json!({"blocks": [{"block_id": "block:1", "host": host}]});
+    // It takes drops as well, but types the paths itself then.
+    let blocks = json!({"blocks": [{
+        "block_id": "block:1", "creator_name": "com.superlogical.terminal",
+        "drop": ["file", "directory"], "host": host,
+    }]});
     move |method, _| (method == "session.list_blocks").then(|| Answer::Ok(blocks.clone()))
 }
 
@@ -346,14 +357,11 @@ async fn a_shell_elsewhere_is_sent_dropped_files() {
     assert_eq!(taken.recv().unwrap(), b"a plan");
 }
 
-/// As a program like Claude Code gets it: the path of a file on its own machine.
-#[tokio::test]
-#[ignore = "needs rex; the term-rex check runs it"]
-async fn rex_pastes_the_path_of_an_image() {
-    let dir = scratch("term-real-rex");
+/// A Rex server of its own in `dir`, until the first is dropped.
+async fn real_rex(dir: &Path) -> (tokio::process::Child, String, Control) {
     let endpoint = format!("unix://{}", dir.join("rex.sock").display());
     std::fs::write(dir.join("init.lua"), "").unwrap();
-    let _rex = tokio::process::Command::new("rex")
+    let rex = tokio::process::Command::new("rex")
         .args(["server", "run", "--listen", &endpoint, "--state-dir"])
         .arg(dir.join("state"))
         .arg("--config")
@@ -373,6 +381,76 @@ async fn rex_pastes_the_path_of_an_image() {
         }
     };
     let (control, _events) = timeout(PATIENCE, subscribe).await.expect("rex to start");
+    (rex, endpoint, control)
+}
+
+/// Drops go to Rex's own viewer here. It is told that it is on another machine, so it must ask for
+/// the file.
+#[tokio::test]
+#[ignore = "needs rex; the term-rex check runs it"]
+async fn rex_s_viewer_shows_a_file_sent_to_it() {
+    // Of several messages.
+    let content = "a plan\n".repeat(20_000);
+    let dir = scratch("term-rex-viewer");
+    let (_rex, endpoint, control) = real_rex(&dir).await;
+    let new = tokio::process::Command::new("rex")
+        .args(["-S", &endpoint, "new", "--shell=none", "--"])
+        .args(["sleep", "infinity"])
+        .output()
+        .await
+        .unwrap();
+    let session = String::from_utf8(new.stdout).unwrap().trim().to_string();
+    let attach = json!({"session_id": session});
+    control
+        .call::<Value>("session.attach", attach)
+        .await
+        .unwrap();
+    std::fs::write(dir.join("old.txt"), "old").unwrap();
+    std::fs::write(dir.join("plan.txt"), &content).unwrap();
+    let open = json!({
+        "session_id": session,
+        "items": [{"kind": "file", "path": dir.join("old.txt")}],
+    });
+    let opened: Value = control.call("session.open_items", open).await.unwrap();
+    let block = Block {
+        session,
+        id: opened["block_id"].as_str().unwrap().into(),
+    };
+
+    let server = Server::parse(&endpoint);
+    // It draws for a terminal only.
+    let _ends = follow(server.clone(), block.clone(), SIZE, theme(""));
+    let part = part(&server, &control, &block).await.unwrap().unwrap();
+    assert_eq!(part.takes, Takes::Files);
+    let viewer = Files {
+        control: control.clone(),
+        block: block.clone(),
+        server,
+        place: Place::Elsewhere,
+        takes: part.takes,
+    };
+    let said = viewer.put(None, &[dir.join("plan.txt")]).await.unwrap();
+    assert_eq!(said.as_deref(), Some("plan.txt sent"));
+
+    let shown = async {
+        loop {
+            let args = json!({"format": "text"});
+            let screen: Value = control.terminal(&block, "format", args).await.unwrap();
+            if screen.to_string().contains("a plan") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(PATIENCE, shown).await.expect("the file on screen");
+}
+
+/// As a program like Claude Code gets it: the path of a file on its own machine.
+#[tokio::test]
+#[ignore = "needs rex; the term-rex check runs it"]
+async fn rex_pastes_the_path_of_an_image() {
+    let dir = scratch("term-real-rex");
+    let (_rex, endpoint, control) = real_rex(&dir).await;
 
     // Asks for pastes to be marked, then writes what it reads to a file.
     let typed = dir.join("typed");
@@ -410,7 +488,7 @@ async fn rex_pastes_the_path_of_an_image() {
         .await
         .expect("the program to start");
 
-    let mut ends = follow(server, block, SIZE, theme(""));
+    let mut ends = follow(Server::parse(&endpoint), block, SIZE, theme(""));
     let image: Vec<u8> = (0..200_000u32).map(|at| at as u8).collect();
     let told = paste(&mut ends, &image).await;
     assert_eq!(told, [Upload::Begun, Upload::Done].map(Update::Sent));
@@ -439,4 +517,107 @@ async fn ends_with_the_block() {
             .unwrap()
             .is_none()
     );
+}
+
+/// What a tar's parts are padded to.
+const TAR_BLOCK: usize = 512;
+const DROPPED: Cell = Cell { x: 5, y: 2 };
+
+/// A link to a block that Rex lists as `listed`, once the window knows its part in drags. What it
+/// asks for of a drop is in `wants`.
+async fn dropped_on(
+    name: &str,
+    listed: Value,
+    wants: Value,
+    script: impl Fn(usize) -> Play + Send + Sync + 'static,
+) -> (Ends, Calls) {
+    let calls = Calls::default();
+    let noted = calls.clone();
+    let (mut ends, _) = answering(name, script, move |method, payload| {
+        if method == "session.list_blocks" {
+            return Some(Answer::Ok(json!({"blocks": [listed]})));
+        }
+        let (name, args) = match method {
+            "block.method" => (payload["method"].as_str().unwrap(), &payload["args"]),
+            _ => (method, payload),
+        };
+        noted.lock().unwrap().push((name.into(), args.clone()));
+        (name == "drop").then(|| Answer::Ok(wants.clone()))
+    });
+    while !matches!(next(&mut ends).await, Update::Part(_)) {}
+    (ends, calls)
+}
+
+fn drop_file(ends: &Ends, name: &str, content: &[u8]) -> PathBuf {
+    let file = scratch(name).join("plan.txt");
+    std::fs::write(&file, content).unwrap();
+    let input = Input::Drop {
+        at: Some(DROPPED),
+        files: vec![file.clone()],
+    };
+    ends.input.send(input).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_block_that_takes_files_is_given_them() {
+    let listed = json!({
+        "block_id": "block:1", "creator_name": "com.example.table", "drop": ["file"],
+    });
+    let hold = |_| Play::Hold(Vec::new());
+    let (ends, calls) = dropped_on("term-drop", listed, json!({}), hold).await;
+    let file = drop_file(&ends, "term-drop-file", b"plan");
+    let items = json!([{"kind": "file", "name": "plan.txt", "path": file}]);
+    called(
+        &calls,
+        ("drop", json!({"at": {"x": 5, "y": 2}, "items": items})),
+    )
+    .await;
+}
+
+/// Its machine can't read them.
+#[tokio::test]
+async fn a_block_of_another_machine_is_sent_what_it_wants_of_a_drop() {
+    let listed = json!({
+        "block_id": "block:1", "creator_name": "com.example.table", "drop": ["file"],
+        "host": "host:studio",
+    });
+    let wants = json!({"send": [{"item": 0, "ref": "drop:7"}]});
+    let (file, taken) = std::sync::mpsc::channel();
+    let script = move |nth| match nth {
+        0 => Play::Hold(Vec::new()),
+        _ => Play::Take(file.clone(), OK),
+    };
+    let (mut ends, calls) = dropped_on("term-drop-away", listed, wants, script).await;
+    drop_file(&ends, "term-drop-away-file", b"plan");
+    while next(&mut ends).await != Update::Said("plan.txt sent".into()) {}
+
+    // A tar of only that: a header, then the content.
+    let tar = taken.recv().unwrap();
+    assert!(tar.starts_with(b"plan.txt\0"));
+    assert_eq!(&tar[TAR_BLOCK..][..5], b"plan\0");
+    let calls = calls.lock().unwrap().clone();
+    let args = |name: &str| &calls.iter().rfind(|(called, _)| called == name).unwrap().1;
+    let items = json!([{"kind": "file", "name": "plan.txt", "size": 4}]);
+    assert_eq!(args("drop")["items"], items);
+    assert_eq!(args("data.connect")["data_ref_id"], "drop:7");
+}
+
+/// Such as one in a sandbox, which can't read the file at its path.
+#[tokio::test]
+async fn a_block_here_is_sent_what_it_wants_of_a_drop() {
+    let listed = json!({
+        "block_id": "block:1", "creator_name": "com.example.table", "drop": ["file"],
+    });
+    let wants = json!({"send": [{"item": 0, "ref": "drop:7"}]});
+    let (file, taken) = std::sync::mpsc::channel();
+    let script = move |nth| match nth {
+        0 => Play::Hold(Vec::new()),
+        _ => Play::Take(file.clone(), OK),
+    };
+    let (mut ends, _) = dropped_on("term-drop-boxed", listed, wants, script).await;
+    drop_file(&ends, "term-drop-boxed-file", b"plan");
+    let sent = async { while next(&mut ends).await != Update::Said("plan.txt sent".into()) {} };
+    timeout(PATIENCE, sent).await.expect("the file to be sent");
+    assert_eq!(&taken.recv().unwrap()[TAR_BLOCK..][..5], b"plan\0");
 }

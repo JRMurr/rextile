@@ -2,6 +2,7 @@
 //! what is dropped; the window starts and receives the drags.
 
 use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use percent_encoding::percent_decode_str;
 use rex_client::{
     Server,
     control::{Block, Control, Refusal},
-    cp,
+    cp, data,
 };
 use rextile_vt::drag::Cell;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,10 @@ use crate::mount::{self, Mount};
 pub(crate) const FILE: &str = "file";
 const DIRECTORY: &str = "directory";
 pub const FILE_SCHEME: &str = "file://";
+const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
+const BROWSER_CREATOR: &str = "com.superlogical.fs";
+/// Of a dropped file or folder sent to another machine: it is held in memory.
+const LARGEST_DROP: usize = 100 << 20;
 
 /// Files of this machine for other apps.
 #[derive(Debug, PartialEq)]
@@ -64,24 +69,36 @@ pub enum Place {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub place: Place,
-    pub role: Role,
+    pub gives: Gives,
+    pub takes: Takes,
 }
 
+/// What can be dragged out of a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    /// It shows files, to drag and to drop among, such as Rex's file browser.
-    Browser,
-    /// It knows nothing of drags.
-    None,
+pub enum Gives {
+    Files,
+    Nothing,
 }
 
-/// A block with files to drag.
+/// What a block does with files dropped on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    /// Rex's file browser copies them into the folder it shows.
+    Copies,
+    /// It does with them as it likes.
+    Files,
+    /// It knows nothing of drops. A program in it may take their paths, such as a shell.
+    Paths,
+}
+
+/// A block with files to drag, or that takes some.
 #[derive(Clone)]
 pub struct Files {
     pub control: Control,
     pub block: Block,
     pub server: Server,
     pub place: Place,
+    pub takes: Takes,
 }
 
 /// `block`'s part in drags; `None` if its session lacks it.
@@ -94,7 +111,10 @@ pub async fn part(server: &Server, control: &Control, block: &Block) -> Result<O
     struct Listed {
         block_id: String,
         #[serde(default)]
+        creator_name: String,
+        #[serde(default)]
         drag: bool,
+        drop: Option<Vec<String>>,
         host: Option<String>,
     }
     let blocks: Blocks = control
@@ -108,10 +128,16 @@ pub async fn part(server: &Server, control: &Control, block: &Block) -> Result<O
             None if server.is_here() => Place::Here,
             None => Place::Elsewhere,
         },
-        role: if listed.drag {
-            Role::Browser
-        } else {
-            Role::None
+        gives: match listed.drag {
+            true => Gives::Files,
+            false => Gives::Nothing,
+        },
+        takes: match (listed.creator_name.as_str(), listed.drop.as_deref()) {
+            // A shell takes drops too, but then types the paths itself.
+            (TERMINAL_CREATOR, _) => Takes::Paths,
+            (BROWSER_CREATOR, _) if listed.drag => Takes::Copies,
+            (_, None | Some([])) => Takes::Paths,
+            _ => Takes::Files,
         },
     }))
 }
@@ -154,19 +180,13 @@ impl Files {
             block,
             server,
             place,
+            takes,
         } = &self;
 
-        match place {
-            Place::Beyond => bail!("can't copy to another host yet"),
-            // Rex copies them itself, and shows that in the pane.
-            Place::Here => {
-                let items: Vec<Value> = files.iter().map(|file| item(file)).collect();
-                let at = at.map(|at| json!({"x": at.x, "y": at.y}));
-                let args = json!({"at": at, "items": items});
-                control.terminal::<Value>(block, "drop", args).await?;
-                Ok(None)
-            }
-            Place::Elsewhere => {
+        match (place, takes) {
+            (Place::Here, _) | (_, Takes::Files) => self.give(at, files).await,
+            (Place::Beyond, _) => bail!("can't copy to another host yet"),
+            (Place::Elsewhere, _) => {
                 let folder = folder(control, block).await?;
                 for file in files {
                     let name = file.file_name().context("a file without a name")?;
@@ -185,6 +205,96 @@ impl Files {
                 Ok(Some(format!("{copied} copied")))
             }
         }
+    }
+
+    /// Tell a block which files were dropped on it, and send those whose content it asks for: it
+    /// may be on another machine, or not allowed to read them.
+    async fn give(&self, at: Option<Cell>, files: &[PathBuf]) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            send: Option<Vec<Wanted>>,
+        }
+        let items: Vec<_> = files.iter().map(|file| self.item(file)).collect();
+        let at = at.map(|at| json!({"x": at.x, "y": at.y}));
+        let args = json!({"at": at, "items": items});
+        let answer: Option<Answer> = self.control.terminal(&self.block, "drop", args).await?;
+        let wanted = answer.and_then(|answer| answer.send).unwrap_or_default();
+        // It shows what it does with them in the pane.
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+
+        for Wanted { item, data_ref } in wanted {
+            let file = files.get(item).context("Rex wants a file not dropped")?;
+            let name = file.display();
+            let packed = pack(file.clone())
+                .await
+                .with_context(|| format!("can't read {name}"))?;
+            data::deliver(&self.server, &self.control, &self.block, &data_ref, &packed)
+                .await
+                .with_context(|| format!("can't send {name}"))?;
+        }
+        let sent = names(files.iter().map(|file| file.to_string_lossy()));
+        Ok(Some(format!("{sent} sent")))
+    }
+
+    /// A dropped file as the block is told of it.
+    fn item(&self, file: &Path) -> Value {
+        let mut item = item(file);
+        if self.place == Place::Here {
+            return item;
+        }
+        // Its machine has no such file, or another.
+        item.as_object_mut().expect("an object").remove("path");
+        if let Ok(about) = file.metadata()
+            && about.is_file()
+        {
+            item["size"] = json!(about.len());
+        }
+        item
+    }
+}
+
+/// A dropped item whose content a block wants.
+#[derive(Deserialize)]
+struct Wanted {
+    /// Which of those it was told of.
+    item: usize,
+    #[serde(rename = "ref")]
+    data_ref: String,
+}
+
+/// A tar of a file or folder, as Rex takes what is dropped.
+async fn pack(file: PathBuf) -> Result<Vec<u8>> {
+    let pack = move || {
+        let name = file.file_name().context("a file without a name")?;
+        // Links in a folder stay links, but not the one that was dropped.
+        let source = file.canonicalize()?;
+        let mut tar = tar::Builder::new(Limited(Vec::new()));
+        tar.follow_symlinks(false);
+        match source.is_dir() {
+            true => tar.append_dir_all(name, &source)?,
+            false => tar.append_path_with_name(&source, name)?,
+        }
+        Ok(tar.into_inner()?.0)
+    };
+    tokio::task::spawn_blocking(pack).await?
+}
+
+/// Holds up to [`LARGEST_DROP`] bytes.
+struct Limited(Vec<u8>);
+
+impl Write for Limited {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.0.len() + bytes.len() > LARGEST_DROP {
+            let limit = format!("it has more than {} MiB", LARGEST_DROP >> 20);
+            return Err(io::Error::other(limit));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

@@ -17,7 +17,7 @@ use gpui::{
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::{
-    drag::{Part, Role},
+    drag::{Gives, Part},
     leader::Binding,
 };
 use rextile_vt::{
@@ -48,7 +48,7 @@ use crate::{
     grab::Grab,
     keys::Shortcut,
     leader::Leader,
-    link::{Cells, Ends, Input, Update, Upload},
+    link::{Cells, Ends, Extent, Input, Update, Upload},
     picture::Gallery,
     theme::{Bell, Scheme, Source},
 };
@@ -928,7 +928,10 @@ impl View {
         }
 
         self.size = Some(size);
-        self.link.size.send_replace((size.columns, size.rows));
+        self.link.size.send_replace(Extent {
+            cells: (size.columns, size.rows),
+            cell: Some(size.cell),
+        });
         self.ask(Input::Claim);
         if let Some(grid) = &mut self.grid {
             grid.resize(size)?;
@@ -1125,7 +1128,7 @@ impl Render for View {
                 view.dropped(files, window.mouse_position());
             }));
         let page = match self.part {
-            Some(part) if part.role == Role::Browser => page
+            Some(part) if part.gives == Gives::Files => page
                 .on_drag(Dragged(cx.weak_entity()), |dragged: &Dragged, _, _, cx| {
                     // Fails once the window is gone.
                     let _ = dragged.0.update(cx, |view, _| view.grab());
