@@ -195,6 +195,7 @@ mod tests {
                 floats: vec![],
                 minimized: vec![],
                 zoomed: None,
+                focused: None,
             })
             .collect();
         Session {

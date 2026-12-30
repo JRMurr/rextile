@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::Daemon;
-use crate::model::{block_class, class_block, workspace};
+use crate::model::{Session, Window, block_class, class_block, workspace};
 use crate::wm::{Placed, Zoom};
 
 const METHOD: &str = "session.zoom_block";
@@ -79,7 +79,18 @@ impl Daemon {
         Ok(focused.is_some_and(|block| self.within(tab, &block).is_some()))
     }
 
-    fn within(&self, tab: &str, block: &str) -> Option<&Placed> {
+    /// Whether a block that Rex zoomed is yet to fill its tab, and to take the focus there.
+    pub(super) fn is_zooming(&self, session: &Session, tab: &Window) -> bool {
+        let Some(block) = tab.zoomed.as_ref().filter(|_| self.wm.zooms()) else {
+            return false;
+        };
+        let place = workspace(&session.id, &tab.id);
+        let fills = self.zooms.get(&place).and_then(Option::as_ref) == Some(block);
+        let comes = self.spawning.contains_key(block) || self.within(&place, block).is_some();
+        !fills && comes
+    }
+
+    pub(super) fn within(&self, tab: &str, block: &str) -> Option<&Placed> {
         let class = block_class(block);
         let mut windows = self.windows.iter();
         windows.find(|w| w.class == class && w.hidden.as_deref() == Some(tab))
@@ -111,12 +122,17 @@ impl Daemon {
                 Some(_) => Zoom::In,
                 None => Zoom::Out,
             };
-            let (Some(block), Some((session, _))) =
+            let (Some(block), Some((session, window))) =
                 (filling.clone().or(agreed), self.sessions.at(&tab))
             else {
                 continue;
             };
-            let session = session.id.clone();
+            let (session, window) = (session.id.clone(), window.id.clone());
+            // Rex focuses the block either way. One restored may have lost it to another here.
+            match zoom {
+                Zoom::In => self.focus.waive(),
+                Zoom::Out => self.focus.strays(&window, &block),
+            }
             // If Rex doesn't take it, the next sync undoes it.
             self.zooms.insert(tab, filling);
             let args = args(&session, &block, zoom);

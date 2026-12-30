@@ -2,6 +2,7 @@
 
 pub mod model;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,8 +45,10 @@ pub enum Answer {
     Refuse(&'static str),
     /// This response payload, and then these events.
     Then(Value, Vec<Value>),
-    /// No response, ever.
+    /// No response, unless [`Self::Late`] gives it.
     Silence,
+    /// The response to the oldest request left in silence, then one to this, and these events.
+    Late(Value, Value, Vec<Value>),
     /// The connection drops instead.
     HangUp,
 }
@@ -136,6 +139,7 @@ async fn connection(
         return;
     }
 
+    let mut silent = VecDeque::new();
     while let Some(Ok(message)) = websocket.next().await {
         let Message::Text(text) = message else {
             continue;
@@ -144,6 +148,8 @@ async fn connection(
             continue;
         };
         let id = &request["id"];
+        let envelope = |event| json!({"type": "event", "payload": event});
+        let mut late = None;
         let mut events = Vec::new();
         let response = match handler(
             request["method"].as_str().unwrap_or(""),
@@ -151,18 +157,26 @@ async fn connection(
         ) {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
             Answer::Then(payload, then) => {
-                let envelope = |event| json!({"type": "event", "payload": event});
                 events = then.into_iter().map(envelope).collect();
                 json!({"type": "response", "id": id, "payload": payload})
             }
-            Answer::Silence => continue,
+            Answer::Silence => {
+                silent.push_back(id.clone());
+                continue;
+            }
+            Answer::Late(first, payload, then) => {
+                let oldest = silent.pop_front().expect("a request left in silence");
+                late = Some(json!({"type": "response", "id": oldest, "payload": first}));
+                events = then.into_iter().map(envelope).collect();
+                json!({"type": "response", "id": id, "payload": payload})
+            }
             Answer::HangUp => return,
             Answer::Refuse(code) => {
                 let error = json!({"code": code, "message": "refused by the test"});
                 json!({"type": "response", "id": id, "error": error})
             }
         };
-        for message in std::iter::once(response).chain(events) {
+        for message in late.into_iter().chain([response]).chain(events) {
             let message = Message::text(message.to_string());
             if websocket.send(message).await.is_err() {
                 return;
