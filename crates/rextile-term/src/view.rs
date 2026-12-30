@@ -17,7 +17,7 @@ use gpui::{
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::{
-    drag::{Part, Role},
+    drag::{Gives, Part},
     leader::Binding,
 };
 use rextile_vt::{
@@ -1128,7 +1128,7 @@ impl Render for View {
                 view.dropped(files, window.mouse_position());
             }));
         let page = match self.part {
-            Some(part) if part.role == Role::Browser => page
+            Some(part) if part.gives == Gives::Files => page
                 .on_drag(Dragged(cx.weak_entity()), |dragged: &Dragged, _, _, cx| {
                     // Fails once the window is gone.
                     let _ = dragged.0.update(cx, |view, _| view.grab());

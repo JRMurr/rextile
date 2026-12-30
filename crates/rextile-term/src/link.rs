@@ -17,7 +17,7 @@ use rex_client::{
 };
 use rextile_pane::{
     call::Call,
-    drag::{Files, News, Offer, Part, Place, Role as Drags, part},
+    drag::{Files, News, Offer, Part, Place, Takes, part},
     ipc::{self, Open, Request},
     leader::{self, Binding, Chosen},
     operate::{Asked as Tasks, Task},
@@ -323,12 +323,13 @@ impl Asker {
         data::upload(&self.server, control, &block, name, bytes).await
     }
 
-    fn files(&self, control: Control, place: Place) -> Files {
+    fn files(&self, control: Control, part: Part) -> Files {
         Files {
             control,
             block: self.block.borrow().clone(),
             server: self.server.clone(),
-            place,
+            place: part.place,
+            takes: part.takes,
         }
     }
 
@@ -338,7 +339,7 @@ impl Asker {
             return;
         };
         let (news, mut told) = mpsc::unbounded_channel();
-        match self.files(control, part.place).grab(at, news).await {
+        match self.files(control, part).grab(at, news).await {
             Ok(Some(found)) => {
                 // Fails if the drag is over, which stops what the offer has.
                 if let Err(late) = offer.send(found) {
@@ -360,13 +361,12 @@ impl Asker {
         self.tell(Update::Copied).await;
     }
 
-    /// Give the block files dropped at `at`: a browser copies them, any other program gets their
-    /// paths.
+    /// Give the block files dropped at `at`, or their paths to the program in it.
     async fn put(&self, control: Control, at: Option<Cell>, files: &[PathBuf]) -> Result<Update> {
         let part = *self.part.borrow();
         let part = part.context("Rex doesn't tell where the pane is")?;
-        if part.role == Drags::Browser {
-            let said = self.files(control, part.place).put(at, files).await?;
+        if part.takes != Takes::Paths {
+            let said = self.files(control, part).put(at, files).await?;
             return Ok(said.map_or(Update::Sent(Upload::Done), Update::Said));
         }
 
