@@ -31,37 +31,38 @@ const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test
 const SSH_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How often a connection pings Rex.
 const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-/// A connection that hears nothing, not even a pong, for this long is lost: over a network, a
-/// connection can die without closing.
-const SILENCE: std::time::Duration = std::time::Duration::from_secs(6);
+/// A connection that hears nothing, not even a pong, for this many pings is lost: over a network, a
+/// connection can die without closing. Not counted in time: that also passes while this machine
+/// sleeps.
+const UNANSWERED: u32 = 3;
 
 /// Pings at [`PING_INTERVAL`] and tells when Rex has gone silent.
 struct Heartbeat {
     ping: tokio::time::Interval,
-    heard: tokio::time::Instant,
+    /// How many pings came due since Rex was last heard.
+    due: u32,
 }
 
 impl Heartbeat {
     fn new() -> Self {
         let mut ping = tokio::time::interval(PING_INTERVAL);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        Self {
-            ping,
-            heard: tokio::time::Instant::now(),
-        }
+        Self { ping, due: 0 }
     }
 
     fn heard(&mut self) {
-        self.heard = tokio::time::Instant::now();
+        self.due = 0;
     }
 
     /// When the next ping is due.
     async fn due(&mut self) {
         self.ping.tick().await;
+        self.due += 1;
     }
 
     fn silent(&self) -> bool {
-        self.heard.elapsed() >= SILENCE
+        // The last to come due is yet to be sent.
+        self.due > UNANSWERED
     }
 }
 
@@ -176,5 +177,18 @@ mod tests {
         }
 
         assert!(last.elapsed() <= SOON, "{:?}", last.elapsed());
+    }
+
+    /// Its answer may be waiting to be read.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_outlasts_this_machine_s_sleep() {
+        const NIGHT: Duration = Duration::from_secs(8 * 60 * 60);
+        let mut heartbeat = Heartbeat::new();
+        heartbeat.due().await;
+
+        tokio::time::advance(NIGHT).await;
+        heartbeat.due().await;
+
+        assert!(!heartbeat.silent());
     }
 }
