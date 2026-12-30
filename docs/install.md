@@ -3,8 +3,6 @@
 You need:
 
 - A Rex server. See Rex's [Linux install guide](https://www.superlogical.com/rex/docs/linux/installation).
-- A terminal: rextile's own [`rextile-term`](term.md), which the Nix modules use by default, or
-  [Ghostty](https://ghostty.org). Others don't work.
 - Hyprland 0.57 with a Lua config, or sway (tested with 1.12).
 
 rextile needs the address of your Rex server, which depends on how you run it:
@@ -78,7 +76,7 @@ or newer (Ubuntu 22.04's). In it are:
 | File | What it is |
 | --- | --- |
 | `rextile` | The daemon and its commands |
-| `rextile-term` | [rextile's terminal](term.md); not needed with Ghostty |
+| `rextile-term` | [rextile's terminal](term.md) |
 | `rextile-mount` | Optional, for [dragging files out of other machines](mount.md) |
 | `rex-or` | For [key bindings](keys.md#sway) in sway |
 | `binds.lua` | For [key bindings](keys.md#hyprland) in Hyprland |
@@ -109,14 +107,10 @@ The build takes a few minutes.
 ```sh
 git clone https://github.com/JRMurr/rextile
 cd rextile
-cargo build --release
-install -Dm755 target/release/rextile share/rex-or -t ~/.local/bin
+cargo build --release -p rextile -p rextile-term
+install -Dm755 target/release/rextile target/release/rextile-term share/rex-or -t ~/.local/bin
 install -Dm644 share/binds.lua -t ~/.local/share/rextile
 cp -r share/dms ~/.local/share/rextile/ # only for DUX shell
-
-# Not if you use Ghostty.
-cargo build --release -p rextile-term
-install -Dm755 target/release/rextile-term -t ~/.local/bin
 ```
 
 ### Set it up
@@ -125,10 +119,9 @@ Put your server's address in `~/.config/rextile/config.toml`:
 
 ```toml
 server = "unix:///run/user/<user id>/rex/server.sock"
-term = "rextile-term" # leave out for Ghostty
 ```
 
-Then start the daemon with your session. `rextile`, `rex` and your terminal
+Then start the daemon with your session. `rextile`, `rextile-term` and `rex`
 must be on its `PATH`.
 
 ```lua

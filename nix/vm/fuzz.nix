@@ -11,7 +11,6 @@
 let
   base = import ./base.nix {
     inherit pkgs rex module;
-    terminal = "rextile-term";
   };
 
   bombadilBin = pkgs.runCommand "bombadil" { } ''

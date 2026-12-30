@@ -1,33 +1,23 @@
 # NixOS VM test: files dragged with the mouse between Rex's file browser and Thunar, on this machine
-# and with another. Run with `nix build .#checks.x86_64-linux.vm-drag -L`,
-# or `vm-term-drag`.
+# and with another. Run with `nix build .#checks.x86_64-linux.vm-drag -L`.
 {
   pkgs,
   rex,
   module,
   # Those of rextile-mount, which need FUSE.
   mountTests,
-  terminal,
 }:
 let
   inherit (pkgs) lib;
 
-  # What shows Rex's file browser on this machine. Ghostty 1.4 takes no part in drags: kitty
-  # stands in for it.
-  browser =
-    machine:
-    {
-      ghostty = ''${lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
-      rextile-term = lib.getExe' machine.services.rextile.term.package "rextile-term";
-    }
-    .${terminal};
+  # What shows Rex's file browser on this machine.
+  browser = machine: lib.getExe' machine.services.rextile.term.package "rextile-term";
 
   base = import ./base.nix {
     inherit
       pkgs
       rex
       module
-      terminal
       ;
   };
 
@@ -41,7 +31,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-drag-${terminal}";
+  name = "rextile-vm-drag";
 
   nodes.machine =
     { config, ... }:
@@ -67,7 +57,7 @@ pkgs.testers.runNixOSTest {
     let
       remoteConfig = pkgs.writeText "remote.toml" ''
         server = "${remoteUrl}"
-        terminal = "${lib.getExe pkgs.ghostty}"
+        term = "${lib.getExe' nodes.machine.services.rextile.term.package "rextile-term"}"
 
         [programs]
         "com.superlogical.fs.browser" = '${browser nodes.machine}'

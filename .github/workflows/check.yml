@@ -20,7 +20,7 @@ env:
   # Those with a job each, as a regular expression.
   SLOW: vm(-.*)?|rextile-(vt|wm)-tests
   # Those of them that a pull request runs.
-  SLOW_IN_PR: vm-term(-common-(hyprland|sway)|-arrange)?|vm-dms|vm-hypr-client|rextile-(vt|wm)-tests
+  SLOW_IN_PR: vm-(term|common-(hyprland|sway)|arrange|dms|hypr-client)|rextile-(vt|wm)-tests
   # Whether there is a token to push to the cache with.
   CACHIX: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
 

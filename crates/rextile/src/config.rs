@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::model::Programs;
 
-const DEFAULT_TERMINAL: &str = "ghostty";
+const DEFAULT_TERM: &str = "rextile-term";
 const DEFAULT_REX: &str = "rex";
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 /// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$REXTILE_PROMPT`.
@@ -19,10 +19,8 @@ const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
 pub struct Config {
     /// The Rex server's endpoint; `--server` and `REX_SERVER` override it.
     pub server: Option<String>,
-    /// The Ghostty command: panes open with options only Ghostty takes.
-    pub terminal: String,
-    /// The `rextile-term` command, which opens panes and questions in place of `terminal`.
-    pub term: Option<String>,
+    /// The `rextile-term` command, which opens panes and questions.
+    pub term: String,
     /// The `rex` command, which forwards ports and copies files from other machines.
     pub rex: String,
     /// The picker `rextile menu` runs through `sh -c`.
@@ -32,7 +30,7 @@ pub struct Config {
     /// Run through `sh -c` at each event, given it as JSON on stdin and its name in
     /// `$REXTILE_EVENT`.
     pub hook: Option<String>,
-    /// Run through `sh -c` in place of the terminal, for these types of pane.
+    /// Run through `sh -c` in place of `rextile-term`, for these types of pane.
     pub programs: Programs,
 }
 
@@ -40,8 +38,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             server: None,
-            terminal: DEFAULT_TERMINAL.into(),
-            term: None,
+            term: DEFAULT_TERM.into(),
             rex: DEFAULT_REX.into(),
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
@@ -90,8 +87,7 @@ mod tests {
             config,
             Config {
                 server: Some("unix:///run/rex/server.sock".into()),
-                terminal: "ghostty".into(),
-                term: None,
+                term: DEFAULT_TERM.into(),
                 rex: DEFAULT_REX.into(),
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,

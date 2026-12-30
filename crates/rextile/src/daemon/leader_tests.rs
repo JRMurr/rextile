@@ -140,7 +140,7 @@ async fn the_leader_works_in_rextile_term_s_panes_only() {
     let refused = async {
         loop {
             let told = send(&Request::RexKey).await.err();
-            if told.is_some_and(|why| why.to_string().contains("not Ghostty's")) {
+            if told.is_some_and(|why| why.to_string().contains("only rextile-term's")) {
                 return;
             }
         }

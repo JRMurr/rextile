@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
 
@@ -45,18 +43,20 @@ let
     exec ${pkgs.foot}/bin/foot --app-id stray sleep infinity
   '';
   strayTimeout = 5;
-  programsConfig = pkgs.writeText "programs.toml" ''
-    server = "${base.rexSocket}"
-    terminal = "${pkgs.lib.getExe pkgs.ghostty}"
-    spawn_timeout_secs = ${toString strayTimeout}
+  programsConfig =
+    machine:
+    pkgs.writeText "programs.toml" ''
+      server = "${base.rexSocket}"
+      term = "${pkgs.lib.getExe' machine.services.rextile.term.package "rextile-term"}"
+      spawn_timeout_secs = ${toString strayTimeout}
 
-    [programs]
-    "com.superlogical.viewer.file" = "${ownViewer}"
-    "com.superlogical.fs.browser" = "${strayBrowser}"
-  '';
+      [programs]
+      "com.superlogical.viewer.file" = "${ownViewer}"
+      "com.superlogical.fs.browser" = "${strayBrowser}"
+    '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-viewer-${terminal}";
+  name = "rextile-vm-viewer";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -73,7 +73,7 @@ pkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = ''
+  testScript = { nodes, ... }: ''
     ${base.prelude}
     start_session()
     wait_for_daemon()
@@ -185,7 +185,7 @@ pkgs.testers.runNixOSTest {
 
         machine.succeed(
             "as-user systemd-run --user --unit=rextile-programs"
-            " rextile --config ${programsConfig} daemon"
+            " rextile --config ${programsConfig nodes.machine} daemon"
         )
         machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
         rextile("show files")

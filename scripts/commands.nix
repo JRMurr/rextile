@@ -78,7 +78,7 @@ let
       { }
     else
       from cfg.package "rextile"
-      // (if cfg.term.enable then from cfg.term.package "rextile-term" else { })
+      // from cfg.term.package "rextile-term"
       // (if cfg.mount.enable then from cfg.mount.package "rextile-mount" else { })
   '';
 in
@@ -247,7 +247,7 @@ in
         rm -rf "$nest"
         mkdir -m 700 "$nest"
 
-        cargo build --bin rextile
+        cargo build -p rextile -p rextile-term
         mkdir -p ${nestDir}
         { printf 'local rextile = "%s"\n' "$PWD/target/debug/rextile"
           printf 'local binds = "%s"\n' "$PWD/share/binds.lua"
@@ -262,7 +262,7 @@ in
         # Its own PID namespace: whatever the nest starts dies with it.
         exec ${pkgs.util-linux}/bin/unshare --user --map-current-user --pid --fork --kill-child \
           --mount --mount-proc \
-          env -i HOME="$HOME" USER="$USER" PATH="${pkgs.ghostty}/bin:$PATH" LANG="''${LANG:-}" \
+          env -i HOME="$HOME" USER="$USER" PATH="$PWD/target/debug:${pkgs.ghostty}/bin:$PATH" LANG="''${LANG:-}" \
           XDG_DATA_DIRS="''${XDG_DATA_DIRS:-}" XDG_RUNTIME_DIR="$nest" WAYLAND_DISPLAY="$host_display" \
           NEST_REX="$rex" \
           ${pkgs.dbus}/bin/dbus-run-session --config-file=nix/nested/dbus.conf -- ${insideNest}

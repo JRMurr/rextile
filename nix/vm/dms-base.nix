@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
 

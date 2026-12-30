@@ -57,8 +57,6 @@ struct State {
     coming: Vec<Coming>,
     /// The addresses of windows asked to close that haven't yet, oldest first.
     going: Vec<String>,
-    /// The addresses of windows that ignore being closed.
-    frozen: BTreeSet<String>,
     /// Windows opened so far, which numbers the next.
     opened: usize,
     /// The class of each window opened, oldest first.
@@ -507,16 +505,6 @@ impl FakeWm {
         }
     }
 
-    /// The window of `class`, which process `pid` opened, freezes.
-    pub fn freeze(&self, class: &str, pid: i32) {
-        let mut state = self.state();
-        let mut windows = state.windows.iter_mut();
-        let window = windows.find(|w| w.class == class).expect("it is open");
-        window.pid = pid;
-        let address = window.address.clone();
-        state.frozen.insert(address);
-    }
-
     /// All windows are of one process, which `command` ends.
     pub fn end_by(&self, command: &str) {
         self.state().fatal = Some(command.into());
@@ -702,9 +690,6 @@ impl Wm for FakeWm {
 
     async fn close(&self, address: &str) -> Result<()> {
         let mut state = self.state();
-        if state.frozen.contains(address) {
-            return Ok(());
-        }
         if state.speed == Speed::Prompt {
             return state.remove(address);
         }

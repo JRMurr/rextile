@@ -103,8 +103,7 @@ impl Rig {
         let endpoint = fake_rex(&dir, handler);
         let wm = FakeWm::default();
         let launcher = Launcher {
-            terminal: "ghostty".into(),
-            term: None,
+            term: "rextile-term".into(),
             rex: "rex".into(),
             exe: "rextile".into(),
             spawn_timeout: SPAWN_TIMEOUT,
@@ -133,7 +132,7 @@ impl Rig {
 
     /// Restart the daemon with `term` as its terminal.
     pub async fn update(&mut self, term: &str) {
-        self.launcher.term = Some(term.into());
+        self.launcher.term = term.into();
         self.restart().await;
     }
 

@@ -20,8 +20,8 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 
 What a program shows with OSC 9 or OSC 777 becomes a desktop notification, also from a tab you
 haven't opened or another host. Click it to go to its pane. A pane can show one a second, and the
-same one every 5 seconds. Ghostty's `desktop-notifications` setting doesn't apply; mute `rextile` in
-your notification server instead.
+same one every 5 seconds. To turn them off, mute `rextile` in your notification
+server.
 
 ## Custom actions
 

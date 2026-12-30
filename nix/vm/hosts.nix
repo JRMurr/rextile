@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./hyprland-base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
   inherit (base)
@@ -78,7 +76,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-hosts-${terminal}";
+  name = "rextile-vm-hosts";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -291,7 +289,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a pane window that never opens is logged with its command"):
         machine.succeed(
-            "printf 'server = \"${rexSocket}\"\\nterminal = \"no-such-terminal\"\\nspawn_timeout_secs = 2\\n' > /tmp/broken.toml"
+            "printf 'server = \"${rexSocket}\"\\nterm = \"no-such-terminal\"\\nspawn_timeout_secs = 2\\n' > /tmp/broken.toml"
         )
         machine.succeed("as-user systemd-run --user --unit=broken rextile daemon --config /tmp/broken.toml")
         wait_for_daemon()

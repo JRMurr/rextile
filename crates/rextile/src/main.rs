@@ -297,7 +297,6 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Daemon => {
             let (endpoint, config) = settings(cli.server, cli.config)?;
             let launcher = daemon::Launcher {
-                terminal: config.terminal,
                 term: config.term,
                 rex: config.rex,
                 exe: std::env::current_exe()?,

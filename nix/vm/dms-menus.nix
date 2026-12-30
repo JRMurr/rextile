@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./dms-base.nix {
@@ -12,12 +11,11 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-dms-menus-${terminal}";
+  name = "rextile-vm-dms-menus";
 
   nodes.machine.imports = [ base.machine ];
 

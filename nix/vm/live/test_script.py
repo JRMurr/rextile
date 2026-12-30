@@ -14,7 +14,7 @@ between = 2
 with subtest("it closes"):
     closed = between
 
-if TERMINAL == "ghostty":
+if COMPOSITOR == "sway":
     with subtest("a frozen one goes"):
         frozen = 3
 

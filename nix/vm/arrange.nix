@@ -4,7 +4,6 @@
   pkgs,
   rex,
   module,
-  terminal,
 }:
 let
   base = import ./hyprland-base.nix {
@@ -12,7 +11,6 @@ let
       pkgs
       rex
       module
-      terminal
       ;
   };
   inherit (base) shellBlock;
@@ -38,7 +36,7 @@ let
   );
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-arrange-${terminal}";
+  name = "rextile-vm-arrange";
 
   nodes.machine.imports = [ base.machine ];
 
@@ -117,7 +115,7 @@ pkgs.testers.runNixOSTest {
           left_half, right_half = layer["block_ids"]
           wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer's left half", 60)
           wait_for(lambda: floats_at(right_half, [0.7, 0.4, 0.3, 0.4]), "the layer's right half", 60)
-          time.sleep(1 * SLOW)  # For Ghostty to draw.
+          time.sleep(1 * SLOW)  # For the terminal to draw.
           machine.screenshot("floats")
 
           def shelved(block):

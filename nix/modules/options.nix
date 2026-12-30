@@ -19,7 +19,7 @@ let
       "--font-size"
       (toString cfg.term.fontSize)
       "--themes"
-      "${cfg.terminal}/share/ghostty/themes"
+      (toString cfg.term.themes)
     ]
     ++ lib.optionals (cfg.term.theme != null) [
       "--theme"
@@ -27,9 +27,8 @@ let
     ]
   );
   defaults = {
-    terminal = lib.getExe cfg.terminal;
-  }
-  // lib.optionalAttrs cfg.term.enable { term = termCommand; };
+    term = termCommand;
+  };
 in
 {
   options = {
@@ -41,17 +40,7 @@ in
       description = "rextile. Its `share/rextile/binds.lua` holds Rex-aware Hyprland binds; its `rex-or` makes them for sway.";
     };
 
-    terminal = lib.mkPackageOption pkgs "ghostty" {
-      extraDescription = "It must be a Ghostty: `rextile-term` takes its themes, and without `term.enable` each Rex block opens in it.";
-    };
-
     term = {
-      enable =
-        lib.mkEnableOption "rextile's own terminal for every pane and question, in place of Ghostty"
-        // {
-          default = true;
-        };
-
       package = lib.mkOption {
         type = lib.types.package;
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.term;
@@ -77,6 +66,13 @@ in
         example = "light:Catppuccin Latte,dark:Catppuccin Mocha";
         description = "A theme of Ghostty's, as its `theme` setting takes it; `null` for the colors of your Ghostty config.";
       };
+
+      themes = lib.mkOption {
+        type = lib.types.path;
+        default = "${pkgs.ghostty}/share/ghostty/themes";
+        defaultText = lib.literalExpression ''"''${pkgs.ghostty}/share/ghostty/themes"'';
+        description = "The folder of themes that `theme` can name, besides your own.";
+      };
     };
 
     mount = {
@@ -95,7 +91,7 @@ in
       example = {
         server = "unix:///run/rex/server.sock";
       };
-      description = "config.toml settings besides `terminal` and `term`: `server` (Rex endpoint), `menu`, `rex`, `hook`, `spawn_timeout_secs` and `programs`.";
+      description = "config.toml settings besides `term`: `server` (Rex endpoint), `menu`, `rex`, `hook`, `spawn_timeout_secs` and `programs`.";
     };
   };
 
