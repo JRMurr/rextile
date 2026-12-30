@@ -1,6 +1,6 @@
 # Runs every flake check: the slow ones in a job each, the rest in one. No paths are left out: `all`
 # must report on every pull request, and what didn't change comes from the cache. A pull request runs
-# one VM test with Ghostty, and main all of them: rextile-term is the default.
+# a few VM tests, one for each part of rextile, and main all of them.
 name: check
 
 on:
@@ -20,7 +20,7 @@ env:
   # Those with a job each, as a regular expression.
   SLOW: vm(-.*)?|rextile-(vt|wm)-tests
   # Those of them that a pull request runs.
-  SLOW_IN_PR: vm-(term|dms)(-.*)?|vm-hypr-client|vm-common-hyprland|rextile-(vt|wm)-tests
+  SLOW_IN_PR: vm-term(-common-(hyprland|sway)|-arrange)?|vm-dms|vm-hypr-client|rextile-(vt|wm)-tests
   # Whether there is a token to push to the cache with.
   CACHIX: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
 
