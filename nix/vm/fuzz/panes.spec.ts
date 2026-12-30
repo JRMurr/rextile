@@ -278,6 +278,8 @@ const usual = weighted([
 // A freeze matters only if something happens during it.
 const frozen = weighted([
   [3, layout],
+  // Output that the window gets late, perhaps over a new connection.
+  [2, programs],
   [1, keyboard],
   [1, mouse],
 ]);

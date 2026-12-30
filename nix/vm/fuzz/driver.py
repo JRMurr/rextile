@@ -133,6 +133,8 @@ class Pane:
         self.selected = False
         self.resized = False
         self.marks = set()
+        # As copy mode began: that has a copy of its own.
+        self.kept_text = ""
 
 
 class Panes:
@@ -382,6 +384,7 @@ class Panes:
 
     def do_copy(self):
         pane = self.focused()
+        pane.kept_text = self.text(self.block(pane.number))
         run("rextile", "copy-mode")
         pane.mode = COPY
         pane.selected = False
@@ -414,7 +417,7 @@ class Panes:
         if text == nothing:
             return
         bare = lambda text: "".join(text.split())
-        there = bare(before) + bare(self.text(block))
+        there = bare(pane.kept_text) + bare(before) + bare(self.text(block))
         missing = [line for line in text.splitlines() if bare(line) not in there]
         self.copied.append({"pane": pane.number, "size": len(text), "missing": missing[:3]})
 
@@ -538,6 +541,7 @@ class Panes:
     def do_lead(self, keys):
         """Keys of Rex's config, after the leader key."""
         pane = self.focused()
+        pane.kept_text = self.text(self.block(pane.number))
         run("rextile", "rex-key")
         time.sleep(BEAT_SECS)
         for key in keys.split(" "):

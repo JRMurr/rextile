@@ -6,7 +6,7 @@ stay() {
 
 case $1 in
   clear) printf '\033[H\033[2J\033[3J' ;;
-  lines) for n in $(seq 150); do printf '\033[3%dmline %d\033[0m of some text (in brackets) here\n' $((n % 8)) "$n"; done ;;
+  lines) for n in $(seq 150); do printf '\033[3%dmline %d\033[0m of some téxt (in brackets) 日本 here\n' $((n % 8)) "$n"; done ;;
   long) for n in 1 2 3; do printf 'word%d ' $(seq 120); echo; done ;;
   wide) printf '日本語のテキスト 한국어 中文\n👩‍👩‍👧 🇫🇷 👍🏽 ❤️ é ñ ẹ̀ क्षि\n→ ← ≠ => != === ffi\n' ;;
   styles)
