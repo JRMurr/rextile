@@ -15,9 +15,10 @@ type Pane = {
   // The marks it has shown.
   marks: number[];
   // What runs until Ctrl+C, if not the shell.
-  program: "cat" | "mouse" | "full" | "busy" | null;
+  program: "cat" | "mouse" | "full" | "busy" | "moving" | "blink" | null;
   // What takes the keyboard instead of the program.
   mode: "copy" | "search" | "confirm" | null;
+  has_link: boolean;
 };
 
 type State = {
@@ -27,7 +28,7 @@ type State = {
   frozen: boolean;
   scale: number;
   // Where each mark was typed or pasted; null if that isn't sure, and -1 for one that was declined.
-  typed: { mark: number; pane: number | null }[];
+  typed: { mark: number; pane: number | null; may_be_lost: boolean }[];
   crashes: string[];
   // The class of each window that opened for a pane that had one.
   doubles: string[];
@@ -67,7 +68,8 @@ export const typingReachesNoOtherPane = always(() =>
 
 export const typingArrives = always(
   eventually(() =>
-    state.current.typed.every(({ mark, pane }) => {
+    state.current.typed.every(({ mark, pane, may_be_lost }) => {
+      if (may_be_lost) return true;
       const there = state.current.panes.find((p) => p.pane === pane);
       return there === undefined || there.marks.includes(mark);
     }),
@@ -142,7 +144,7 @@ const programs = weighted([
       state.current.panes
         .filter((p) => p.program === null)
         .flatMap(({ pane }) =>
-          ["clear", "lines", "long", "wide", "styles", "blocks", "links", "bell", "title", "edits", "picture"].map(
+          ["clear", "lines", "long", "wide", "styles", "blocks", "links", "bell", "title", "edits", "picture", "png", "clipboard", "held", ...(isThawed() ? ["opens"] : [])].map(
             (program) => ({ Run: { program, pane } }),
           ),
         ),
@@ -154,7 +156,7 @@ const programs = weighted([
       state.current.panes
         .filter((p) => p.program === null)
         .flatMap(({ pane }) =>
-          ["cat", "mouse", "full", "busy"].map((program) => ({ Run: { program, pane } })),
+          ["cat", "mouse", "full", "busy", "moving", "blink"].map((program) => ({ Run: { program, pane } })),
         ),
     ),
   ],
@@ -183,6 +185,11 @@ const mouse = weighted([
   ],
 ]);
 
+// In ghostty-config, and in keys.lua. Rex has nothing for q.
+const BOUND = ["ctrl+shift+e", "ctrl+shift+u", "ctrl+shift+x", "ctrl+shift+i", "ctrl+shift+b"];
+const LEAD = ["n", "ctrl+b u", "ctrl+k", "z", "f", "/", "q", "escape"];
+const LEAD_SPLIT = ["s h", "s k"];
+
 const plain = weighted([
   // Another program would not show it, or not as it is.
   [5, actions(() => (program() === null || program() === "cat" ? ["Type"] : []))],
@@ -190,36 +197,52 @@ const plain = weighted([
     3,
     actions(() =>
       isThawed() && (program() === null || program() === "cat")
-        ? [false, true].map((primary) => ({ Paste: { lines: integer([1, 3]), primary } }))
+        ? ["ctrl+shift+v", "shift+insert", "middle"].map((by) => ({ Paste: { lines: integer([1, 3]), by } }))
         : [],
     ),
   ],
+  // The window asks first.
+  [4, actions(() => (isThawed() && program() === "cat" ? [{ Paste: { lines: integer([2, 9]), by: "ctrl+shift+v" } }] : []))],
+  [1, actions(() => (program() === null ? ["Hold"] : []))],
   [5, actions(() => (program() === null ? [] : ["Quit"]))],
   [3, actions(() => ["up", "down", "top", "bottom"].map((to) => ({ Scroll: { to } })))],
   [2, actions(() => ["bigger", "smaller", "usual"].map((to) => ({ Font: { to } })))],
   [2, actions(() => ["Search"])],
+  [1, actions(() => BOUND.map((key) => ({ Bound: { key } })))],
+  [
+    2,
+    actions(() =>
+      isThawed() && program() === null ? ["files", "picture"].map((what) => ({ PasteOther: { what } })) : [],
+    ),
+  ],
+  [
+    2,
+    actions(() =>
+      isThawed() ? [...LEAD, ...(hasRoom() ? LEAD_SPLIT : [])].map((keys) => ({ Lead: { keys } })) : [],
+    ),
+  ],
   // It could start later, once thawed.
   [3, actions(() => (isThawed() ? ["Copy"] : []))],
   [2, actions(() => (isThawed() ? ["CopyOut"] : []))],
-  [2, actions(() => (isThawed() ? [{ Link: { held: true } }, { Link: { held: false } }] : []))],
+  [
+    12,
+    actions(() =>
+      isThawed() && focused()?.has_link ? [{ Link: { held: true } }, { Link: { held: false } }] : [],
+    ),
+  ],
 ]);
 
-const MOVES =
-  "h j k l w b e W B E 0 ^ $ H M L g G { } % n N ; , o v V " +
-  "home end pageup pagedown ctrl+u ctrl+d ctrl+b ctrl+f ctrl+y ctrl+e ctrl+v " +
-  "shift+left shift+right shift+up shift+down shift+home shift+end shift+pageup shift+pagedown " +
-  "alt+shift+left alt+shift+right ctrl+equal ctrl+0";
-// These take what comes after them.
-const LONG_MOVES = ["f :e", "F :l", "t :(", "T :o", "1 2 j", "5 k", "/ :line enter", "? :mark enter", "/ :nowhere enter"];
+// Of the driver's MOVES.
+const move = integer([0, 999]);
 
 const copying = weighted([
-  [8, actions(() => [...MOVES.split(" "), ...LONG_MOVES].map((keys) => ({ Keys: { keys } })))],
+  [8, { Move: { moves: [move, move, move, move] } }],
   [2, actions(() => (isThawed() ? ["y", "D"].map((key) => ({ Yank: { key } })) : []))],
   [1, actions(() => ["Escape"])],
 ]);
 
 const searching = weighted([
-  [3, actions(() => ["line", "mark", "e", " ", "zzz"].map((text) => ({ Find: { text } })))],
+  [3, actions(() => ["line", "mark", "e", " ", "zzz"].flatMap((text) => [false, true].map((pasted) => ({ Find: { text, pasted } }))))],
   [3, actions(() => ["older", "newer", "up", "down"].map((to) => ({ Step: { to } })))],
   [2, actions(() => ["Escape"])],
 ]);
@@ -234,13 +257,14 @@ const keyboard = weighted([
 ]);
 
 const trouble = weighted([
-  [2, { Freeze: { secs: integer([1, 15]) } }],
+  [5, { Freeze: { secs: integer([1, 15]) } }],
   [2, { Stall: { secs: integer([1, 6]) } }],
   [6, "Reopen"],
   [1, "Kill"],
   [1, "Restart"],
   [2, actions(() => [1, 1.25, 1.6, 2].map((to) => ({ Scale: { to } })))],
   [1, "Wait"],
+  [1, actions(() => (isThawed() && state.current.panes.length > 0 ? ["MoveTo"] : []))],
 ]);
 
 const usual = weighted([

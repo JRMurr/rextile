@@ -19,7 +19,6 @@ let
   '';
 
   user = "alice";
-  steadyCursor = pkgs.writeText "ghostty-config" "cursor-style-blink = false";
   python = pkgs.python3.withPackages (ps: [ ps.evdev ]);
 
   # rextile-term, writing down what it says and how it ends. Its options come from the module.
@@ -46,6 +45,8 @@ pkgs.testers.runNixOSTest {
         spawn_timeout_secs = 60;
       };
     };
+    # Rex takes no uploads when the disk has little room left.
+    virtualisation.diskSize = 4096;
     # For the driver's keyboard and mouse.
     hardware.uinput.enable = true;
     users.users.${user}.extraGroups = [ "uinput" ];
@@ -71,7 +72,7 @@ pkgs.testers.runNixOSTest {
     start_session()
     wait_for_daemon()
     machine.succeed("as-user mkdir -p /tmp/traces /tmp/term /home/alice/.config/ghostty")
-    machine.succeed("as-user cp ${steadyCursor} /home/alice/.config/ghostty/config")
+    machine.succeed("as-user cp ${./fuzz}/ghostty-config /home/alice/.config/ghostty/config")
     if TRACE:
         machine.copy_from_host(TRACE, "/tmp/earlier.bin")
         machine.succeed("chmod a+r /tmp/earlier.bin")

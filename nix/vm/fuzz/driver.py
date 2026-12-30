@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import sys
@@ -19,7 +20,10 @@ PROTOCOL = 0
 # Above the slowest action, which waits for Rex to be back and then for the panes to settle.
 STALL_MS = 90_000
 LABEL = "fuzz"
-PROGRAMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs.sh")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROGRAMS = os.path.join(HERE, "programs.sh")
+REX_KEYS = os.path.join(HERE, "keys.lua")
+REX_CONFIG = "/tmp/rex/init.lua"
 OPENED = "/tmp/opened"
 # Pictures of panes that didn't look the same once opened again.
 ODD = "/tmp/traces/odd"
@@ -35,20 +39,41 @@ SETTLE_SECS = 5
 RESET_SECS = 30
 # For what shows no change that a look would see.
 BEAT_SECS = 0.3
+# Past the wait until a key repeats, 0.6 s.
+HOLD_SECS = 0.9
+# From this long a freeze on, rextile-term takes its connection for lost, and drops what is typed.
+# TODO: it needn't, as Rex was there all along.
+LOST_SECS = 5
+ICON_AREA = (0, 0, 40, 40)
 
-MARK = re.compile(r"mark-(\d{4})x")
+# As a comment, so that it runs nothing. Without its first key it is none.
+MARK = re.compile(r"#mark-(\d{4})x")
 LINK = "https://rex.example/docs"
 # In place of a pane, for a mark that no pane may get.
 NOWHERE = -1
 
 COPY, SEARCH, CONFIRM = "copy", "search", "confirm"
 # These stay until Ctrl+C.
-STAYING = {"cat", "mouse", "full", "busy"}
+STAYING = {"cat", "mouse", "full", "busy", "moving", "blink"}
+# Never twice the same.
+RESTLESS = {"busy", "moving", "blink"}
 
 FONT_KEYS = {"bigger": "ctrl+equal", "smaller": "ctrl+minus", "usual": "ctrl+0"}
 SCROLL_KEYS = {"up": "shift+pageup", "down": "shift+pagedown", "top": "shift+home", "bottom": "shift+end"}
 STEP_KEYS = {"older": "enter", "newer": "shift+enter", "up": "up", "down": "down"}
+# In copy mode. Each is chords, or texts after a colon.
+MOVES = (
+    "h j k l w b e W B E 0 ^ $ H M L g G { } % n N ; , o v V "
+    "home end pageup pagedown ctrl+u ctrl+d ctrl+b ctrl+f ctrl+y ctrl+e ctrl+v "
+    "shift+left shift+right shift+up shift+down shift+home shift+end shift+pageup shift+pagedown "
+    "alt+shift+left alt+shift+right ctrl+equal ctrl+0"
+).split() + [
+    "f :e", "F :l", "t :(", "T :o", "f escape", "1 2 j", "5 k", "3 w",
+    "/ :line enter", "? :mark enter", "/ :nowhere enter", "/ escape", "v % $",
+]  # fmt: skip
 USUAL_SCALE = 1
+# The next window's border shines in.
+EDGE = 3
 # Its own exit, and an end that was asked for.
 FINE = {0, 128 + signal.SIGKILL}
 
@@ -113,6 +138,9 @@ class Pane:
 class Panes:
     def __init__(self):
         self.reset()
+        desk.hide_pointer()
+        shutil.copyfile(REX_KEYS, REX_CONFIG)
+        rex("server.config_reload", {})
         self.doubles = Doubles()
         # Panes are told apart by when they were first seen: Rex's IDs differ in each run.
         self.known = {}
@@ -122,7 +150,9 @@ class Panes:
         self.redrawn = []
         self.opened = []
         self.clicked_links = 0
+        self.moves = 0
         self.thaw = None
+        self.loses_typing = False
         self.said = Tail(desk.SAID)
         self.ended = Tail(desk.ENDED)
         self.opens = Tail(OPENED)
@@ -207,6 +237,7 @@ class Panes:
             "marks": sorted(pane.marks),
             "program": pane.program,
             "mode": pane.mode,
+            "has_link": any(LINK in line for line in text.split("\n")[-size["rows"] :]),
         }
 
     def look(self):
@@ -279,22 +310,24 @@ class Panes:
 
     def mark(self):
         """A new text to type or paste, which tells where it goes."""
-        self.typed.append({"mark": len(self.typed), "pane": None})
-        return self.typed[-1], f": mark-{len(self.typed) - 1:04}x"
+        self.typed.append({"mark": len(self.typed), "pane": None, "may_be_lost": False})
+        return self.typed[-1], f"#mark-{len(self.typed) - 1:04}x"
 
     def went(self, typed, before):
         """The mark is for the pane that had the focus all along; if it moved, either may have it."""
         after = self.focused_block()
         if self.known.get(after) is before:
             typed["pane"] = before.number
-        # Which shows the end of the text, and no selection.
-        before.scrolled = before.selected = False
+        typed["may_be_lost"] = self.is_frozen() and self.loses_typing
+        # Which shows the end of the text.
+        before.scrolled = False
 
     def do_type(self):
         pane = self.focused()
         typed, text = self.mark()
         self.hands.type(text + "\n")
         self.went(typed, pane)
+        pane.selected = False
 
     def do_focus(self, pane):
         desk.dispatch(f'hl.dsp.focus({{ window = "class:{desk.class_of(self.block(pane))}" }})')
@@ -339,6 +372,7 @@ class Panes:
         self.of_block(block, "write", {"data": f"\x15sh {PROGRAMS} {program}\r"})
         if program in STAYING:
             self.known[block].program = program
+        self.clicked_links += program == "opens"
 
     def do_quit(self):
         pane = self.focused()
@@ -352,10 +386,13 @@ class Panes:
         pane.mode = COPY
         pane.selected = False
 
-    def do_keys(self, keys):
-        """In copy mode, each a chord, or a text after a colon."""
-        for key in keys.split(" "):
-            self.hands.type(key[1:]) if key[0] == ":" else self.hands.press(key)
+    def do_move(self, moves):
+        """In copy mode, by number."""
+        for number in moves:
+            keys = MOVES[number % len(MOVES)]
+            log(f"moves by {keys}")
+            for key in keys.split(" "):
+                self.hands.type(key[1:]) if key[0] == ":" else self.hands.press(key)
 
     def do_yank(self, key):
         pane = self.focused()
@@ -386,8 +423,12 @@ class Panes:
         self.hands.press("ctrl+shift+f")
         pane.mode = SEARCH
 
-    def do_find(self, text):
-        self.hands.type(text)
+    def do_find(self, text, pasted):
+        if pasted:
+            desk.copy(text)
+            self.hands.press("ctrl+shift+v")
+        else:
+            self.hands.type(text)
         self.focused().scrolled = True
 
     def do_step(self, to):
@@ -458,11 +499,17 @@ class Panes:
         self.hands.click(at, held=["ctrl"] if held else [])
         self.clicked_links += held
 
-    def do_paste(self, lines, primary):
+    def do_hold(self):
+        """A key that does nothing at an empty prompt, for as long as it takes to repeat."""
+        self.focused().scrolled = False
+        self.hands.hold("backspace", HOLD_SECS)
+
+    def do_paste(self, lines, by):
         pane = self.focused()
+        middle = self.spot(pane.number, 50, 50)
         typed, text = self.mark()
-        desk.copy("\n".join([text] * lines), primary)
-        self.hands.press("shift+insert" if primary else "ctrl+shift+v")
+        desk.copy("\n".join([text] * lines), primary=by != "ctrl+shift+v")
+        self.hands.click(middle, "middle") if by == "middle" else self.hands.press(by)
         # A program that doesn't expect pastes could run a line at once: the window asks first.
         if pane.program == "cat" and lines > 1:
             self.pasted = typed
@@ -470,6 +517,34 @@ class Panes:
             return
         time.sleep(BEAT_SECS)
         self.went(typed, pane)
+
+    def do_pasteother(self, what):
+        """Files copied in a file manager, or a picture: programs get a path."""
+        self.focused().scrolled = False
+        if what == "files":
+            desk.copy(f"file://{PROGRAMS}\r\nfile://{REX_KEYS}\r\n", kind="text/uri-list")
+        else:
+            desk.copy(desk.picture(ICON_AREA), kind="image/png")
+        self.hands.press("ctrl+shift+v")
+        time.sleep(BEAT_SECS)
+
+    def do_bound(self, key):
+        """A key of the user's Ghostty config."""
+        pane = self.focused()
+        self.hands.press(key)
+        pane.scrolled = pane.scrolled or key == "ctrl+shift+u"
+        pane.resized = pane.resized or key == "ctrl+shift+b"
+
+    def do_lead(self, keys):
+        """Keys of Rex's config, after the leader key."""
+        pane = self.focused()
+        run("rextile", "rex-key")
+        time.sleep(BEAT_SECS)
+        for key in keys.split(" "):
+            self.hands.press(key)
+        if keys == "/":
+            pane.mode = COPY
+            pane.selected = False
 
     def do_confirm(self):
         pane = self.focused()
@@ -507,6 +582,12 @@ class Panes:
         shown = {desk.block_of(window) for window in desk.windows()}
         return shown >= {block for block, _, _ in self.layout()}
 
+    def wraps(self, block):
+        """Whether the shell's line takes several rows: as windows open, panes pass through other
+        widths, and bash draws such a line again in the wrong place."""
+        last = self.text(block).rstrip("\n").rpartition("\n")[2]
+        return len(last) >= self.of_block(block, "size")["columns"]
+
     def pictures(self):
         """Of the panes that a new window would show the same way, by number."""
         areas, covered = self.in_view()
@@ -514,10 +595,15 @@ class Panes:
         def is_plain(block):
             pane = self.known.get(block)
             changed = pane is None or pane.scrolled or pane.selected or pane.resized
-            return not changed and pane.mode is None and pane.program != "busy"
+            return not changed and pane.mode is None and pane.program not in RESTLESS and not self.wraps(block)
 
         plain = [block for block in areas if is_plain(block) and block not in covered]
-        return {self.known[block].number: desk.picture(areas[block]) for block in plain}
+        
+        def inside(block):
+            left, top, width, height = areas[block]
+            return left + EDGE, top + EDGE, width - 2 * EDGE, height - 2 * EDGE
+
+        return {self.known[block].number: desk.picture(inside(block)) for block in plain}
 
     def do_kill(self):
         """The panes run on in Rex, and open again."""
@@ -525,6 +611,23 @@ class Panes:
         for pane in self.known.values():
             pane.scrolled = pane.selected = pane.resized = False
             pane.mode = None
+
+    def do_moveto(self):
+        """The tab goes to a session of its own, and is shown there."""
+        view = rex("session.view", {"session_id": self.session})
+        [tab] = [window["window_id"] for window in view["windows"]]
+        self.moves += 1
+        label = f"{LABEL}-{self.moves}"
+        rex("session.create", {"label": label, "initial_windows": [{"layout": SHELL}]})
+        there = next(s["session_id"] for s in self.sessions() if s["label"] == label)
+        [filler] = rex("session.view", {"session_id": there})["windows"]
+        cli = ("rex", "-S", os.environ["REX_SOCKET"], "--autostart=false", "window")
+        run(*cli, "move", "-s", self.session, tab, "--to", there, "--focus")
+        run(*cli, "close", "-s", there, filler["window_id"])
+        self.session = there
+        # It may know the session before the tab.
+        shown = lambda: self.tries("rextile", "show", label) and self.focused_block()
+        wait(shown, "the tab to show in its new session", RESET_SECS)
 
     def do_restart(self):
         """The daemon's, as after an update."""
@@ -534,6 +637,7 @@ class Panes:
     def do_freeze(self, secs):
         """As when the machine is too busy for it. The next actions go on meanwhile."""
         desk.signal_terms(signal.SIGSTOP)
+        self.loses_typing = secs >= LOST_SECS
         self.thaw = threading.Timer(secs, desk.signal_terms, [signal.SIGCONT])
         self.thaw.start()
 

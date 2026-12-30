@@ -105,16 +105,25 @@ def signal_terms(which):
             log(f"killed {pid}")
 
 
+def hide_pointer():
+    """Pictures would have it."""
+    run("hyprctl", "eval", "hl.config({ cursor = { invisible = true } })")
+
+
 def picture(area=None):
-    """The screen, or part of it, as a PNG. Without the pointer."""
+    """The screen, or part of it, as a PNG."""
     part = ["-g", "{},{} {}x{}".format(*area)] if area else []
     return subprocess.run(["grim", *part, "-"], capture_output=True).stdout
 
 
-def copy(text, primary=False):
-    # It stays, to serve the text: with a pipe, that would be waited for.
+def copy(what, primary=False, kind=None):
+    if isinstance(what, str):
+        what = what.encode()
     where = ["--primary"] if primary else []
-    subprocess.run(["wl-copy", *where, "--", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    typed = ["--type", kind] if kind else []
+    # It stays, to serve the text: with a pipe, that would be waited for.
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    subprocess.run(["wl-copy", *where, *typed], input=what, **quiet)
 
 
 def copied():
@@ -174,6 +183,12 @@ class Hands:
         *mods, name = chord.split("+")
         held, key = keys_of(name) if len(name) == 1 else ([], e.ecodes["KEY_" + NAMES.get(name, name.upper())])
         self._press([MODS[mod] for mod in mods] + held, key)
+
+    def hold(self, name, secs):
+        """Until it repeats."""
+        self._key(e.ecodes["KEY_" + name.upper()], True)
+        time.sleep(secs)
+        self._key(e.ecodes["KEY_" + name.upper()], False)
 
     def move(self, x, y):
         [monitor] = asked("monitors")
