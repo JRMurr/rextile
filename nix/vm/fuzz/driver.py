@@ -155,6 +155,8 @@ class Panes:
         self.moves = 0
         self.thaw = None
         self.loses_typing = False
+        # Since the panes were last compared with new windows.
+        self.was_frozen = False
         self.said = Tail(desk.SAID)
         self.ended = Tail(desk.ENDED)
         self.opens = Tail(OPENED)
@@ -239,6 +241,7 @@ class Panes:
             "marks": sorted(pane.marks),
             "program": pane.program,
             "mode": pane.mode,
+            "selected": pane.selected,
             "has_link": any(LINK in line for line in text.split("\n")[-size["rows"] :]),
         }
 
@@ -259,6 +262,7 @@ class Panes:
             "strays": sorted({w["class"] for w in shown if desk.block_of(w) not in blocks}),
             "focused": self.pane(focused).number if focused in blocks else None,
             "frozen": self.is_frozen(),
+            "was_frozen": self.was_frozen,
             "scale": scale,
             "typed": self.typed,
             "crashes": self.crashes,
@@ -291,6 +295,9 @@ class Panes:
                 continue
             calm = calm + 1 if now == last else 1
             last = now
+            # A window yet to open moves the others.
+            if not self.is_frozen() and any(pane["windows"] == 0 for pane in json.loads(now)["panes"]):
+                calm = 0
         return json.loads(last) if last else self.look(), calm >= CALM_LOOKS
 
     def is_frozen(self):
@@ -401,6 +408,11 @@ class Panes:
         pane = self.focused()
         self.take_copy(pane, key)
         pane.mode = None
+
+    def do_yanklines(self, key):
+        """Those on the screen, from wherever the cursor is to the top."""
+        self.hands.type("VH")
+        self.do_yank(key)
 
     def do_copyout(self):
         self.take_copy(self.focused(), "ctrl+shift+c")
@@ -559,8 +571,10 @@ class Panes:
     def do_reopen(self):
         """A pane looks the same in a new window: it had drawn what Rex has."""
         time.sleep(BEAT_SECS)
-        focused = self.focused_block()
-        before = self.pictures()
+        # A new pane may get the focus late.
+        focused, before = self.focused_block(), self.pictures()
+        while (now := self.focused_block()) != focused:
+            focused, before = now, self.pictures()
         self.do_kill()
         wait(self.all_open, "the windows to open again", RESET_SECS)
         if focused:
@@ -612,6 +626,7 @@ class Panes:
     def do_kill(self):
         """The panes run on in Rex, and open again."""
         desk.signal_terms(signal.SIGKILL)
+        self.was_frozen = False
         for pane in self.known.values():
             pane.scrolled = pane.selected = pane.resized = False
             pane.mode = None
@@ -642,6 +657,7 @@ class Panes:
         """As when the machine is too busy for it. The next actions go on meanwhile."""
         desk.signal_terms(signal.SIGSTOP)
         self.loses_typing = secs >= LOST_SECS
+        self.was_frozen = True
         self.thaw = threading.Timer(secs, desk.signal_terms, [signal.SIGCONT])
         self.thaw.start()
 

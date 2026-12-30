@@ -3,7 +3,8 @@
 # earlier run, scripts/fuzz reproduce|shrink TRACE. Ends with 1 if a property was violated.
 set -euo pipefail
 
-OUT=$PWD/target/dev-fuzz
+# Each run has a folder of its own.
+OUT=$PWD/target/dev-fuzz/$(date +%m%d-%H%M%S)
 # Where nix/vm/fuzz.nix puts the trace it is given.
 EARLIER=/tmp/earlier.bin
 RUN_TIME=60s

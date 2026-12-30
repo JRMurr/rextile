@@ -19,6 +19,7 @@ type Pane = {
   // What takes the keyboard instead of the program.
   mode: "copy" | "search" | "confirm" | null;
   has_link: boolean;
+  selected: boolean;
 };
 
 type State = {
@@ -26,6 +27,8 @@ type State = {
   strays: string[];
   focused: number | null;
   frozen: boolean;
+  // Since the last Reopen.
+  was_frozen: boolean;
   scale: number;
   // Where each mark was typed or pasted; null if that isn't sure, and -1 for one that was declined.
   typed: { mark: number; pane: number | null; may_be_lost: boolean }[];
@@ -223,7 +226,9 @@ const plain = weighted([
   ],
   // It could start later, once thawed.
   [3, actions(() => (isThawed() ? ["Copy"] : []))],
-  [2, actions(() => (isThawed() ? ["CopyOut"] : []))],
+  // Without a selection, there is little to copy.
+  [1, actions(() => (isThawed() ? ["CopyOut"] : []))],
+  [15, actions(() => (isThawed() && focused()?.selected ? ["CopyOut"] : []))],
   [
     12,
     actions(() =>
@@ -236,8 +241,10 @@ const plain = weighted([
 const move = integer([0, 999]);
 
 const copying = weighted([
+  // A selection, and what may be wide in it.
+  [3, actions(() => (isThawed() ? ["y", "D"].map((key) => ({ YankLines: { key } })) : []))],
   [8, { Move: { moves: [move, move, move, move] } }],
-  [2, actions(() => (isThawed() ? ["y", "D"].map((key) => ({ Yank: { key } })) : []))],
+  [3, actions(() => (isThawed() ? ["y", "D"].map((key) => ({ Yank: { key } })) : []))],
   [1, actions(() => ["Escape"])],
 ]);
 
@@ -260,6 +267,8 @@ const trouble = weighted([
   [5, { Freeze: { secs: integer([1, 15]) } }],
   [2, { Stall: { secs: integer([1, 6]) } }],
   [6, "Reopen"],
+  // What came meanwhile must be there.
+  [15, actions(() => (state.current.was_frozen ? ["Reopen"] : []))],
   [1, "Kill"],
   [1, "Restart"],
   [2, actions(() => [1, 1.25, 1.6, 2].map((to) => ({ Scale: { to } })))],
