@@ -204,6 +204,7 @@ async fn run_in(
     };
     daemon.check_binds().await;
     daemon.install().await?;
+    logged(daemon.replace_terms().await);
     daemon.publish();
 
     let mut tick = tokio::time::interval(TICK);
@@ -726,6 +727,17 @@ impl Daemon {
         self.wm.install().await?;
         self.pushed.clear();
         Ok(())
+    }
+
+    /// End the `rextile-term` of another build, as before an update: its windows open again in the
+    /// one configured now.
+    async fn replace_terms(&mut self) -> Result<()> {
+        let Some(command) = self.launcher.replace() else {
+            return Ok(());
+        };
+        // First, or the tabs whose windows close wouldn't be known as open.
+        self.opened.extend(adopted(&self.wm.windows().await?));
+        self.wm.exec(&command).await
     }
 
     /// Give the window manager each tab's tree, where it changed.

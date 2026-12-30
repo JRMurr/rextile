@@ -1830,3 +1830,18 @@ async fn a_closed_tab_leaves_other_programs_windows_to_the_user() {
     assert_eq!(rig.wm.open(), [FIREFOX]);
     assert_eq!(rig.wm.classes(&workspace(SESSION, TAB)), BTreeSet::new());
 }
+
+/// The old one's windows close before the daemon knows Rex's tabs.
+#[tokio::test]
+async fn an_updated_terminal_opens_the_panes_anew() {
+    let mut rig = Rig::start("term-updated", one_session).await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    let class = block_class(BLOCK);
+    eventually("the pane", || rig.wm.open().contains(&class)).await;
+
+    rig.wm.end_by("new-term --font Hack --replace");
+    rig.update("new-term --font Hack").await;
+    eventually("another window", || rig.wm.spawns(&class) == 2).await;
+    eventually("the pane again", || rig.wm.open().contains(&class)).await;
+}

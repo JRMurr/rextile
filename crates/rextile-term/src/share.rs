@@ -13,6 +13,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use rustix::{
+    net::sockopt::socket_peercred,
+    process::{Pid, Signal, kill_process},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt},
@@ -76,6 +80,8 @@ enum Reply {
 /// Whether the window opened, or why not.
 type Answer = Result<(), String>;
 
+const SOCKET: &str = "sock";
+
 /// This build's socket on this display: an update's windows get a process of their own.
 pub fn socket() -> Result<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
@@ -83,12 +89,51 @@ pub fn socket() -> Result<PathBuf> {
     // The first holds its file, so no other gets its number meanwhile.
     let exe = File::open("/proc/self/exe")?.metadata()?;
     let name = format!(
-        "rextile-term-{}-{}-{}.sock",
+        "rextile-term-{}-{}-{}.{SOCKET}",
         display.replace('/', "-"),
         exe.dev(),
         exe.ino()
     );
     Ok(PathBuf::from(runtime).join(name))
+}
+
+/// End the processes of other builds on this display.
+pub fn replace(own: &Path) -> Result<()> {
+    for pid in others(own)? {
+        eprintln!("rextile-term: replacing process {}", pid.as_raw_pid());
+        // Fails if it just quit.
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    Ok(())
+}
+
+/// The first processes of other builds on the display of `own`.
+fn others(own: &Path) -> Result<Vec<Pid>> {
+    let display = display_of(own).context("a socket without a build")?;
+    let folder = own.parent().context("a socket in no folder")?;
+    let mut pids = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let socket = entry?.path();
+        if socket == own || display_of(&socket) != Some(display) {
+            continue;
+        }
+        // Nobody listens on one left by a process that quit.
+        if let Ok(stream) = UnixStream::connect(&socket) {
+            pids.push(socket_peercred(&stream)?.pid);
+        }
+    }
+    Ok(pids)
+}
+
+/// What a socket's name has before its build's two numbers. `None` for other files.
+fn display_of(socket: &Path) -> Option<&str> {
+    if socket.extension()? != SOCKET {
+        return None;
+    }
+    let mut parts = socket.file_stem()?.to_str()?.rsplitn(3, '-');
+    let is_number = |part: &str| part.parse::<u64>().is_ok();
+    let build = [parts.next()?, parts.next()?];
+    build.into_iter().all(is_number).then(|| parts.next())?
 }
 
 /// Have the first process open `window`, or be it.
@@ -259,6 +304,25 @@ mod tests {
             }
         });
         runtime
+    }
+
+    #[test]
+    fn only_other_builds_on_this_display_are_replaced() {
+        let dir = scratch("share-builds");
+        let own = dir.join("rextile-term-wayland-1-7-100.sock");
+        let listen = |name: &str| UnixListener::bind(dir.join(name)).unwrap();
+        let _others = [
+            "rextile-term-wayland-1-7-100.sock",
+            "rextile-term-wayland-10-7-90.sock",
+            "rextile-term-wayland-1-2-7-90.sock",
+            "server.sock",
+        ]
+        .map(listen);
+        drop(listen("rextile-term-wayland-1-7-80.sock"));
+        assert_eq!(others(&own).unwrap(), []);
+
+        let _older = listen("rextile-term-wayland-1-7-90.sock");
+        assert_eq!(others(&own).unwrap(), [rustix::process::getpid()]);
     }
 
     #[test]

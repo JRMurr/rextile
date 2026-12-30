@@ -16,6 +16,7 @@ rex-client.workspace = true
 rextile-pane.workspace = true
 rextile-vt.workspace = true
 rextile-wm.workspace = true
+rustix = { workspace = true, features = ["net", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

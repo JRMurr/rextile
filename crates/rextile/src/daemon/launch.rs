@@ -64,6 +64,11 @@ impl Launcher {
         }
     }
 
+    /// The shell command that ends every `rextile-term` but those of the configured build.
+    pub(super) fn replace(&self) -> Option<String> {
+        self.term.as_ref().map(|term| format!("{term} --replace"))
+    }
+
     fn rextile(&self) -> String {
         quote(&self.exe.to_string_lossy())
     }

@@ -387,5 +387,30 @@ pkgs.testers.runNixOSTest {
         expect([work, play])
         assert LINK in rex(f"capture -b {block}")
         assert process() != first
+
+    with subtest("an updated rextile-term takes over the open panes"):
+        old = process()
+        machine.succeed("as-user systemctl --user restart rextile")
+        wait_for(lambda: listed("work"), "the daemon")
+        time.sleep(SLOW)
+        assert process() == old, "a restart alone replaces it"
+
+        unit = machine.succeed("as-user systemctl --user cat rextile")
+        config = next(word for word in unit.split() if word.endswith(".toml"))
+        machine.succeed(
+            "mkdir /tmp/updated",
+            "cp $(readlink -f /proc/$(pgrep -x rextile-term)/exe) /tmp/updated/rextile-term",
+            f"sed 's|/nix/store/[^ ]*/bin/rextile-term|/tmp/updated/rextile-term|' {config} > /tmp/updated.toml",
+            "grep -q /tmp/updated/rextile-term /tmp/updated.toml",
+            "chmod -R a+rX /tmp/updated /tmp/updated.toml",
+            "as-user systemctl --user stop rextile",
+            "as-user systemd-run --user --unit=updated rextile daemon --config /tmp/updated.toml",
+        )
+        killed = int(old)
+        wait_for(lambda: machine.execute(f"test -e /proc/{old}")[0] != 0, "the old one to end")
+        expect([work, play])
+        exe = machine.succeed(f"readlink /proc/{process()}/exe").strip()
+        assert exe == "/tmp/updated/rextile-term", exe
+        assert LINK in rex(f"capture -b {block}")
   '';
 }

@@ -27988,6 +27988,14 @@ let
           "rextile-vt"
           "rextile-wm"
           {
+            name = "rustix";
+            packageId = "rustix";
+            features = [
+              "net"
+              "process"
+            ];
+          }
+          {
             name = "serde";
             packageId = "serde";
             features = [ "derive" ];
