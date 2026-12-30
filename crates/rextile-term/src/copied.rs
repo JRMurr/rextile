@@ -1,4 +1,5 @@
-//! Files copied in a file manager, which gpui doesn't see on Wayland.
+//! What gpui doesn't see on Wayland: files copied in a file manager, and text selected while the
+//! pointer is elsewhere.
 
 use std::{io::Read, path::PathBuf};
 
@@ -22,6 +23,16 @@ pub fn files() -> Result<Vec<PathBuf>> {
     let mut text = String::new();
     sent.read_to_string(&mut text)?;
     Ok(listed(&text))
+}
+
+/// The text selected last. Waits for the app it is in, which may be this one: not for the main
+/// thread. Fails where the compositor tells no one of it.
+pub fn selection() -> Result<String> {
+    let (mut sent, _) = get_contents(ClipboardType::Primary, Seat::Unspecified, MimeType::Text)?;
+    let mut text = String::new();
+    sent.read_to_string(&mut text)?;
+    // As gpui does.
+    Ok(text.replace("\r\n", "\n"))
 }
 
 /// Those of this machine.

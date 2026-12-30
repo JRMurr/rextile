@@ -282,6 +282,29 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: "dos" in shown(), "the paste")
         rex(f"send -b {block} $'\\003'")
 
+    with subtest("a selection is pasted wherever the pointer is"):
+        # Hyprland offers a selection to the app under the pointer: here, none.
+        hyprctl("eval 'hl.config({ general = { gaps_out = 40 } })'")
+        move(10, 10)
+        rex(f"send -b {block} --submit clear")
+        machine.succeed("as-user wl-copy --primary selected-elsewhere")
+        press("-M shift -k Insert -m shift")
+        wait_for(lambda: "selected-elsewhere" in shown(), "the selection")
+        press("-M ctrl -k c -m ctrl")
+
+        # Also one of its own.
+        rex(f"send -b {block} --submit 'clear; echo ownword'")
+        wait_for(lambda: shown().startswith("ownword"), "the word")
+        left, top, *_ = area()
+        move(left + 20, top + 10)
+        click()
+        click()
+        move(10, 10)
+        press("-M shift -k Insert -m shift")
+        wait_for(lambda: shown().count("ownword") == 2, "the word again")
+        press("-M ctrl -k c -m ctrl")
+        hyprctl("eval 'hl.config({ general = { gaps_out = 0 } })'")
+
     with subtest("files copied elsewhere are pasted as paths"):
         copied = "file:///etc/os-release"
         machine.succeed(f"as-user sh -c \"echo {copied} | wl-copy --type text/uri-list\"")
