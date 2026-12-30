@@ -1,6 +1,7 @@
 //! A terminal's text, scrollback included, as copy mode moves over it.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use anyhow::Result;
 use ghostty_vt::{
@@ -71,6 +72,8 @@ pub(super) struct Unit {
 pub(super) struct Row {
     /// `None` for the cells that only make room for a wide character.
     cells: Vec<Option<char>>,
+    /// Those with the first half of a wide character.
+    wide: BTreeSet<u16>,
     /// Up to its last character, or all of it if its line goes on.
     len: u16,
     wraps: bool,
@@ -92,9 +95,7 @@ impl Row {
         let is_text = |x: &u16| self.cells[usize::from(*x)].is_some();
         let last = self.cells.len() as u16 - 1;
         let start = (0..=x.min(last)).rev().find(is_text).unwrap_or(0);
-        let next = (start + 1..=last).find(is_text).unwrap_or(last + 1);
-        // One that wrapped leaves the row's last cell empty.
-        start..next.min(start + 2)
+        start..start + if self.wide.contains(&start) { 2 } else { 1 }
     }
 }
 
@@ -122,9 +123,14 @@ impl<'t> Text<'t> {
 
     pub fn row(&self, y: u32) -> Result<Row> {
         let mut cells = Vec::with_capacity(self.columns.into());
+        let mut wide = BTreeSet::new();
         for x in 0..self.columns {
             let cell = self.terminal.grid_ref(At { y, x }.into())?.cell()?;
-            let spacer = matches!(cell.wide()?, CellWide::SpacerTail | CellWide::SpacerHead);
+            let width = cell.wide()?;
+            if width == CellWide::Wide {
+                wide.insert(x);
+            }
+            let spacer = matches!(width, CellWide::SpacerTail | CellWide::SpacerHead);
             let char = char::from_u32(cell.codepoint()?).filter(|&char| char != '\0');
             cells.push((!spacer).then(|| char.unwrap_or(' ')));
         }
@@ -139,6 +145,7 @@ impl<'t> Text<'t> {
         };
         Ok(Row {
             cells,
+            wide,
             len,
             wraps,
             continues: row.is_wrap_continuation()? && y > 0,

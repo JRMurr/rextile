@@ -452,6 +452,17 @@ fn a_resize_leaves_the_other_end_on_a_whole_character() {
     assert_eq!(row.character(at.x).start, at.x);
 }
 
+/// The wide character has no room beside the space, so it wraps and leaves a cell empty there.
+#[test]
+fn a_resize_selects_no_wide_character_that_wraps() {
+    let mut copying = copying(4, 5, "好的 wide 字");
+    copying.moved(&[To::Left]);
+    copying.selecting(Kind::Char);
+    assert_eq!(copying.grid.selected().unwrap().as_deref(), Some(""));
+    copying.resize(size(11, 5)).unwrap();
+    assert_eq!(copying.grid.selected().unwrap().as_deref(), Some(""));
+}
+
 #[hegel::test]
 fn the_cursor_stays_on_a_character_in_view(tc: hegel::TestCase) {
     let screen = tc.draw(sampled_from(vec!["", "\x1b[?1049h\x1b[H"]));
