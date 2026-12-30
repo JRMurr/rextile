@@ -6,6 +6,9 @@ Focusing a pane's window focuses its block in Rex. When Rex's focus moves, as a 
 plugin or another client does it, the window focus follows only if you are on the pane it moved
 from: your focus is never taken from another tab or program.
 
+A tab that `rextile` shows, or that opens for the first time, has the focus on the pane Rex has
+focused in it. Shown again by the window manager's own keys, it has it where it was last.
+
 ## Floating panes
 
 A pane floated in Rex (`session.float_block`, `session.new_layer`) floats here too, at the same

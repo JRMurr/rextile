@@ -9,6 +9,7 @@ use super::super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use super::*;
 use crate::model::TERMINAL_CREATOR;
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
+use crate::wm::Event;
 
 const OTHER: &str = "block:00000000-0000-0000-0000-00000000dddd";
 /// Long enough for a second notification to come after the first.
@@ -59,7 +60,13 @@ impl Rig {
 async fn sending(name: &str, sent: Vec<(&'static str, Text)>) -> Rig {
     let sent = Mutex::new(sent.into_iter());
     let rig = Rig::start(name, move |method, payload| match method {
-        "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, OTHER])),
+        "session.view" => {
+            let mut view = view(SESSION, TAB, &[BLOCK, OTHER]);
+            view["windows"][0]["focused_block_id"] = json!(BLOCK);
+            Answer::Ok(view)
+        }
+        // It took that in, and is to tell so.
+        "session.focus_block" => Answer::Ok(json!({"revision": 2})),
         "session.set_label" => {
             let (block, text) = sent.lock().unwrap().next().expect("one to send");
             Answer::Then(json!({}), vec![event(SESSION, block, &text)])
@@ -119,6 +126,39 @@ async fn a_focused_pane_s_goes_soon_and_focusing_takes_back() {
 
     rig.wm.focus(Some(&block_class(OTHER)));
     assert_eq!(rig.order().await, Order::Clear(OTHER.into()));
+}
+
+/// Sway tells of the focus passing over the other panes of a tab when it nests them anew.
+#[tokio::test]
+async fn focus_that_passes_over_a_pane_takes_nothing_back() {
+    let mut rig = sending("notify-passed", vec![]).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    eventually("the panes", || {
+        rig.wm.classes(&workspace(SESSION, TAB)).len() == 2
+    })
+    .await;
+    rig.wm.focus(Some(&block_class(BLOCK)));
+    tokio::time::sleep(A_WHILE).await;
+    while rig.desk.orders.try_recv().is_ok() {}
+
+    for block in [OTHER, BLOCK] {
+        let class = block_class(block);
+        rig.wm.tell(Event::WindowFocused { class });
+    }
+    assert_eq!(rig.order().await, Order::Clear(BLOCK.into()));
+}
+
+/// Rex has another pane focused there.
+#[tokio::test]
+async fn a_click_opens_the_tab_on_the_pane() {
+    let rig = sending("notify-click-new", vec![]).await;
+    rig.desk.clicks.send(OTHER.into()).unwrap();
+    eventually("the panes", || {
+        rig.wm.classes(&workspace(SESSION, TAB)).len() == 2
+    })
+    .await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(OTHER)));
 }
 
 #[tokio::test]

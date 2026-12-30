@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 
 use super::Daemon;
+use super::landing::Landings;
 use crate::model::{Session, Window, class_block, workspace};
 
 const METHOD: &str = "session.focus_block";
@@ -23,11 +24,16 @@ pub(super) struct Focus {
     followed: BTreeMap<String, String>,
     /// What Rex last answered for each session.
     told: BTreeMap<String, Told>,
-    /// The sessions whose answer is due: one at a time each.
-    asked: BTreeSet<String>,
+    /// The block each session's answer is due for: one at a time.
+    asked: BTreeMap<String, String>,
+    /// The block to tell each session of after that.
+    waiting: BTreeMap<String, String>,
     answers: JoinSet<Answer>,
     /// The focused window is yet to be told.
     owed: bool,
+    pub(super) landings: Landings,
+    /// The block that had the focus as of the last look.
+    pub(super) seen: Option<String>,
 }
 
 /// A block that Rex focused when asked, as of this revision of its session.
@@ -63,9 +69,24 @@ impl Focus {
         self.owed = true;
     }
 
-    /// Rex is to have the last word on the focus.
-    pub(super) fn waive(&mut self) {
+    /// Rex is to have the last word on the focus in a session.
+    pub(super) fn waive(&mut self, session: &str) {
         self.owed = false;
+        self.waiting.remove(session);
+    }
+
+    /// The block Rex has focused in a tab, or will once it took in what it was sent.
+    pub(super) fn latest<'a>(&'a self, session: &Session, tab: &'a Window) -> Option<&'a str> {
+        let told = self.told.get(&session.id);
+        let told = told.filter(|_| self.is_ahead(session));
+        let sent = [
+            self.waiting.get(&session.id),
+            self.asked.get(&session.id),
+            told.map(|told| &told.block),
+        ];
+        let mut sent = sent.into_iter().flatten();
+        let here = sent.find(|block| tab.blocks.contains(block));
+        here.or(tab.focused.as_ref()).map(String::as_str)
     }
 
     /// A request made here for something else has Rex focus `block`: not to be followed, and the
@@ -73,6 +94,11 @@ impl Focus {
     pub(super) fn strays(&mut self, tab: &str, block: &str) {
         self.followed.insert(tab.into(), block.into());
         self.owed = true;
+    }
+
+    /// Have a tab's focus on `block` as in Rex.
+    pub(super) fn follow(&mut self, tab: &str, block: String) {
+        self.followed.insert(tab.into(), block);
     }
 
     /// Whether Rex answered with a later state of the session than the one held.
@@ -102,10 +128,24 @@ impl Daemon {
         let Some(block) = focused.and_then(|window| class_block(&window.class)) else {
             return Ok(());
         };
+        let holder = self.sessions.holding(&block);
+        // One yet to land is told then.
+        if holder.is_some_and(|(_, tab)| self.focus.landings.contains_key(&tab.id)) {
+            return Ok(());
+        }
+        self.tell_block(block).await
+    }
+
+    /// Have Rex focus `block`.
+    pub(super) async fn tell_block(&mut self, block: String) -> Result<()> {
         let Some((session, tab)) = self.sessions.holding(&block) else {
             return Ok(());
         };
-        if self.focus.asked.contains(&session.id) || self.is_zooming(session, tab) {
+        if self.focus.asked.contains_key(&session.id) {
+            self.focus.waiting.insert(session.id.clone(), block);
+            return Ok(());
+        }
+        if self.is_zooming(session, tab) {
             self.focus.owed = true;
             return Ok(());
         }
@@ -127,7 +167,7 @@ impl Daemon {
         };
 
         let (session, tab) = (session.id.clone(), tab.id.clone());
-        self.focus.asked.insert(session.clone());
+        self.focus.asked.insert(session.clone(), block.clone());
         self.focus.answers.spawn(async move {
             Answer {
                 revision: focusing.await.map(|focused| focused.revision),
@@ -148,6 +188,7 @@ impl Daemon {
             revision,
         } = answer;
         self.focus.asked.remove(&session);
+        let waiting = self.focus.waiting.remove(&session);
         match revision {
             Ok(revision) => {
                 self.focus.followed.insert(tab.clone(), block.clone());
@@ -163,6 +204,9 @@ impl Daemon {
             Err(err) => eprintln!("rextile: {METHOD}: {err:#}"),
         }
 
+        if let Some(block) = waiting {
+            self.tell_block(block).await?;
+        }
         self.tell_owed().await?;
         self.follow_focus().await
     }
@@ -206,19 +250,32 @@ impl Daemon {
         };
         let from_here = |moved: &&Moved| moved.tab == tab.id && moved.was.as_ref() == Some(&block);
         let to = moves.iter().find(from_here);
-        match to.and_then(|moved| self.window_of(&moved.now)) {
-            Some(window) => self.wm.give_focus(&window.address).await,
-            None => Ok(()),
+        match to.map(|moved| moved.now.clone()) {
+            Some(block) => self.give_focus(&block).await?,
+            None => return Ok(()),
         }
+        self.tell_focus().await
+    }
+
+    /// Focus the window of a block, which hasn't got the focus.
+    pub(super) async fn give_focus(&mut self, block: &str) -> Result<()> {
+        let Some(window) = self.window_of(block) else {
+            return Ok(());
+        };
+        self.wm.give_focus(&window.address).await?;
+        self.focus.seen = Some(block.into());
+        Ok(())
     }
 
     /// The tabs whose focus Rex moved to a block whose window is there. One yet to come is
     /// followed then.
     fn focus_moves(&self) -> Vec<Moved> {
         let settled = |session: &Session| {
-            !self.focus.asked.contains(&session.id) && !self.focus.is_ahead(session)
+            !self.focus.asked.contains_key(&session.id) && !self.focus.is_ahead(session)
         };
-        let tabs = self.sessions.tabs().filter(|(session, _)| settled(session));
+        let tabs = self.sessions.tabs().filter(|(session, tab)| {
+            settled(session) && !self.focus.landings.contains_key(&tab.id)
+        });
         let moves = tabs.filter_map(|(session, tab)| {
             let now = tab.focused.as_ref()?;
             let was = self.focus.followed.get(&tab.id);

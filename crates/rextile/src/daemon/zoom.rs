@@ -130,7 +130,7 @@ impl Daemon {
             let (session, window) = (session.id.clone(), window.id.clone());
             // Rex focuses the block either way. One restored may have lost it to another here.
             match zoom {
-                Zoom::In => self.focus.waive(),
+                Zoom::In => self.focus.waive(&session),
                 Zoom::Out => self.focus.strays(&window, &block),
             }
             // If Rex doesn't take it, the next sync undoes it.
