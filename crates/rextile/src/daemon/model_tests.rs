@@ -960,7 +960,7 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
 }
 
 /// Often enough each.
-const STEPS: [&str; 21] = [
+const STEPS: [&str; 24] = [
     "focus",
     "focus",
     "elsewhere",
@@ -977,6 +977,9 @@ const STEPS: [&str; 21] = [
     "quit",
     "wait",
     "away",
+    "meanwhile",
+    "meanwhile",
+    "meanwhile",
     "command",
     "command",
     "command",
@@ -1140,6 +1143,29 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             back_up(rig).await;
             settled(rig, rex).await;
         }
+        "meanwhile" if !tabs.is_empty() => {
+            let calls = tc.draw(gs::integers::<usize>().max_value(MOST_CALLS));
+            let block = (!any.is_empty() && tc.draw(gs::booleans())).then(|| pick(&any));
+            let tab = pick(&tabs);
+            tc.note(&match &block {
+                Some(block) => format!("after {calls} calls, the user focuses {block}"),
+                None => format!("after {calls} calls, the user shows {tab}"),
+            });
+            rig.wm.interrupt(calls, move |wm| match block {
+                Some(block) if wm.home(&block).is_some_and(|tab| wm.shown() == Some(tab)) => {
+                    wm.focus(Some(&block_class(&block)));
+                }
+                Some(_) => {}
+                None => wm.show_by_hand(&tab),
+            });
+
+            // What it does isn't all of the command's doing.
+            command(tc, rig, rex, Pace::Overlapping).await;
+            if pace == Pace::Settling {
+                settled(rig, rex).await;
+                rig.wm.let_be();
+            }
+        }
         "command" => command(tc, rig, rex, pace).await,
         _ => {
             let (method, args) = draw_request(tc, &model);
@@ -1288,6 +1314,8 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
 }
 
 const MOST_STEPS: usize = 20;
+/// More than the daemon makes of the window manager for most commands.
+const MOST_CALLS: usize = 15;
 
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 fn follow(tc: &hegel::TestCase) {
