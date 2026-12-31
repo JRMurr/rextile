@@ -790,6 +790,39 @@ async fn a_split_made_elsewhere_takes_the_focus_only_if_rex_gives_it() {
     assert_eq!(rig.wm.focused_class(), Some(block_class(new)));
 }
 
+/// The new pane has the focus, also in Rex, whatever focus calls Rex has yet to answer.
+#[test]
+fn a_split_right_after_focus_changes_has_the_focus() {
+    const SLOW: Duration = Duration::from_millis(50);
+    for quick in [&[2][..], &[2, 1], &[2, 1, 2]] {
+        simulate(0, async {
+            let (rig, rex) = start("split-unanswered").await;
+            rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+            rig.wm.focus(Some(&block_class(&block(1))));
+            settled(&rig, &rex).await;
+            rex.told();
+
+            rex.0.lock().unwrap().delays = [SLOW].into();
+            for &n in quick {
+                rig.wm.focus(Some(&block_class(&block(n))));
+                moment().await;
+            }
+            assert_eq!(rex.told(), [block(2)], "Rex has answered already");
+            send(&Request::Split(Side::Down)).await.unwrap();
+            settled(&rig, &rex).await;
+
+            let model = rex.model();
+            let new = model.focused(LEFT).unwrap().to_string();
+            assert!(
+                ![block(1), block(2)].contains(&new),
+                "{quick:?}: Rex is on {new}"
+            );
+            assert_eq!(rig.wm.focused_class(), Some(block_class(&new)), "{quick:?}");
+            rig.daemon.abort();
+        });
+    }
+}
+
 /// The last word before the tab was hidden waits for an answer still.
 #[tokio::test]
 async fn a_tab_hidden_before_rex_heard_of_the_focus_comes_back_on_it() {
@@ -1321,25 +1354,15 @@ enum Pace {
     Overlapping,
 }
 
-/// How long Rex takes to answer.
-#[derive(Clone, Copy, PartialEq)]
-enum Answers {
-    AtOnce,
-    /// It varies.
-    Late,
-}
-
-// TODO: draw late answers here and below, once a split keeps the focus when Rex is slow to take
-// the focus change before it.
 #[hegel::test(test_cases = 20)]
 fn the_windows_follow_rex(tc: hegel::TestCase) {
-    follow(&tc, Answers::AtOnce);
+    follow(&tc);
 }
 
 #[hegel::test(test_cases = 150)]
 #[ignore = "takes a while; the rextile-rex check runs it"]
 fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
-    follow(&tc, Answers::AtOnce);
+    follow(&tc);
 }
 
 /// What happens in the cases of `seed`, whether the windows follow Rex in them or not.
@@ -1350,7 +1373,7 @@ fn run(seed: u64) -> Vec<String> {
         .phases([hegel::Phase::Generate])
         .database(hegel::Database::Disabled)
         .verbosity(hegel::Verbosity::Quiet);
-    let cases = hegel::Hegel::new(|tc| follow(&tc, Answers::Late)).settings(settings);
+    let cases = hegel::Hegel::new(|tc| follow(&tc)).settings(settings);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases.run()));
     logged()
 }
@@ -1379,7 +1402,7 @@ const DELAYS: [u64; 5] = [0, 0, 5, 20, 400];
 const MOST_DELAYS: usize = 8;
 
 /// Whatever the user and other clients do, the windows end up as Rex has them.
-fn follow(tc: &hegel::TestCase, answers: Answers) {
+fn follow(tc: &hegel::TestCase) {
     simulate(tc.draw(gs::integers()), async {
         let first = match tc.draw(gs::booleans()) {
             true => with_floats(),
@@ -1389,11 +1412,9 @@ fn follow(tc: &hegel::TestCase, answers: Answers) {
         let (mut rig, rex) = start_with("anything", first).await;
         rig.wm
             .set_speed(tc.draw(gs::sampled_from(vec![Speed::Prompt, Speed::Held])));
-        if answers == Answers::Late {
-            let delay = gs::sampled_from(DELAYS.map(Duration::from_millis).to_vec());
-            let delays = tc.draw(gs::vecs(delay).max_size(MOST_DELAYS));
-            rex.0.lock().unwrap().delays = delays.into();
-        }
+        let delay = gs::sampled_from(DELAYS.map(Duration::from_millis).to_vec());
+        let delays = tc.draw(gs::vecs(delay).max_size(MOST_DELAYS));
+        rex.0.lock().unwrap().delays = delays.into();
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(MOST_STEPS)) {
             step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {

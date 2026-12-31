@@ -211,6 +211,18 @@ impl Daemon {
         self.follow_focus().await
     }
 
+    /// Have Rex take in every focus change of a session first, for one it makes next to be the
+    /// last. It answers in order, so that would wait for all but a change yet to be sent too.
+    pub(super) async fn finish_telling(&mut self, session: &str) -> Result<()> {
+        while self.focus.asked.contains_key(session) {
+            let Some(answer) = self.focus.answer().await else {
+                break;
+            };
+            self.focus_told(answer).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn tell_owed(&mut self) -> Result<()> {
         match self.focus.owed {
             true => self.tell_focus().await,

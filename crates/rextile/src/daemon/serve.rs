@@ -460,6 +460,8 @@ impl Daemon {
             .get(&block)
             .map(String::as_str);
         let args = split_args(&session, &block, host, side);
+        // The new pane gets the focus.
+        self.finish_telling(&session).await?;
         self.change(&session, "session.new_split", args).await
     }
 
