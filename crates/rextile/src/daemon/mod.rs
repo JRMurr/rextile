@@ -23,6 +23,7 @@ mod prompts;
 mod reader;
 #[cfg(test)]
 pub mod rig;
+mod runner;
 mod send;
 mod serve;
 mod sessions;
@@ -63,6 +64,7 @@ use rex_client::control::{Control, Lost, unless_lost};
 use rex_client::event::Event as RexEvent;
 use rextile_ipc as ipc;
 use rextile_ipc::call::Call;
+use runner::Runner;
 use sessions::Sessions;
 
 const TICK: Duration = Duration::from_secs(1);
@@ -252,6 +254,13 @@ impl Daemon {
         Ok(host.control.as_ref().ok_or(Lost)?)
     }
 
+    /// What runs a host's actions; a [`Lost`] error while it is away.
+    fn runner(&self, host: &str) -> Result<Arc<Runner>> {
+        let host = self.hosts.hosts.get(host).ok_or(Lost)?;
+        host.control.as_ref().ok_or(Lost)?;
+        Ok(host.runner.clone())
+    }
+
     /// The host that holds `session`.
     fn host_of(&self, session: &str) -> String {
         self.sessions
@@ -310,8 +319,8 @@ impl Daemon {
                 }
                 return Ok(());
             }
-            News::Asks(event) => {
-                self.asks(host, &event).await;
+            News::Asks(control, event) => {
+                self.asks(host, control, &event).await;
                 return Ok(());
             }
             News::Session(_) | News::Ended(_) if self.hosts.is_local(host) => return Ok(()),
@@ -324,11 +333,8 @@ impl Daemon {
         self.sync().await
     }
 
-    /// Take in what a host asks of this client.
-    async fn asks(&mut self, host: &str, event: &Value) {
-        let Ok(control) = self.rex(host).cloned() else {
-            return;
-        };
+    /// Take in what a host asks of this client, to answer on `control`.
+    async fn asks(&mut self, host: &str, control: Control, event: &Value) {
         let event = RexEvent::of(event);
         if let Some(call) = Call::of(&event) {
             if !call.opens() {

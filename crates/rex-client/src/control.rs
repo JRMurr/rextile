@@ -158,6 +158,10 @@ impl Control {
         })
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
+
     /// Call one of a terminal block's own methods, such as `write`.
     pub async fn terminal<T: DeserializeOwned>(
         &self,

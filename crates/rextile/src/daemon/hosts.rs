@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::reader::{self, News, Told};
+use super::runner::Runner;
 use crate::model::LOCAL;
 use crate::model::Programs;
 use rex_client::Server;
@@ -27,6 +28,7 @@ pub struct Host {
     pub machine: Option<String>,
     /// `None` while it is away.
     pub control: Option<Control>,
+    pub runner: Arc<Runner>,
     /// Its sessions were read at least once since the daemon started.
     pub loaded: bool,
     /// Reads it, as its link signals.
@@ -81,7 +83,9 @@ impl Hosts {
 
     /// Follow a host, in place of any earlier one with this key.
     pub fn follow(&mut self, key: String, label: Option<String>, endpoints: Vec<String>) {
-        let signals = link(Server::any(endpoints.iter().map(String::as_str)), Role::App);
+        let server = Server::any(endpoints.iter().map(String::as_str));
+        let runner = Runner::new(key.clone(), server.clone(), self.told.clone());
+        let signals = link(server, Role::App);
         let reader = tokio::spawn(reader::follow(
             key.clone(),
             self.programs.clone(),
@@ -93,6 +97,7 @@ impl Hosts {
             endpoints,
             machine: None,
             control: None,
+            runner: Arc::new(runner),
             loaded: false,
             reader,
         };

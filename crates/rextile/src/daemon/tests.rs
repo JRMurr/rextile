@@ -12,7 +12,7 @@ use crate::testing::{
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
 use rextile_ipc::copying::{Move, Operation, To};
-use rextile_ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, open};
+use rextile_ipc::{MoveTab, Native, NewSession, Place, Rename, RunAction, SendWindow, Side, open};
 use rextile_ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -708,6 +708,84 @@ async fn a_running_action_holds_up_no_other_command() {
 
     let missing = send(&run("chekout")).await.unwrap_err().to_string();
     assert!(missing.contains("not_found"), "{missing}");
+}
+
+/// Rex runs an action and what changes the layout one at a time on each connection.
+#[tokio::test]
+async fn a_running_action_holds_up_no_split() {
+    let (running, noted) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (ran, split) = (running.clone(), noted.clone());
+    let rig = Rig::start("action-split", move |method, payload| match method {
+        "client.action" => {
+            ran.store(true, Ordering::SeqCst);
+            Answer::Stall
+        }
+        "session.new_split" => {
+            split.store(true, Ordering::SeqCst);
+            Answer::Ok(json!({}))
+        }
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+
+    let checkout = Request::Run(RunAction {
+        name: "checkout".into(),
+        host: None,
+    });
+    let _running = open(&checkout).await.unwrap();
+    eventually("the action to run", || running.load(Ordering::SeqCst)).await;
+
+    let splitting = timeout(PROMPTLY, send(&Request::Split(Side::Right))).await;
+    splitting.expect("a prompt split").unwrap();
+    assert!(noted.load(Ordering::SeqCst));
+    let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+    listed.expect("a prompt answer").unwrap();
+}
+
+/// It may act on what Rex has focused, and runs on a connection of its own.
+#[tokio::test]
+async fn an_action_waits_until_rex_has_the_focus() {
+    let ran = Arc::new(AtomicBool::new(false));
+    let (asked, noted) = (Arc::new(AtomicBool::new(false)), ran.clone());
+    let focusing = asked.clone();
+    let rig = Rig::start("action-focus", move |method, payload| match method {
+        "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, ASIDE])),
+        "session.focus_block" => {
+            focusing.store(true, Ordering::SeqCst);
+            Answer::Silence
+        }
+        // How the test has the focus answered.
+        "session.set_label" => Answer::Late(json!({}), json!({}), vec![]),
+        "client.action" => {
+            noted.store(true, Ordering::SeqCst);
+            Answer::Ok(json!({"client_actions": []}))
+        }
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    let both = || rig.wm.classes(&workspace(SESSION, TAB)).len() == 2;
+    eventually("both panes", both).await;
+    rig.wm.focus(Some(&block_class(ASIDE)));
+    eventually("Rex to hear of the focus", || asked.load(Ordering::SeqCst)).await;
+
+    let running = tokio::spawn(run_queueing(json!([]), None));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!ran.load(Ordering::SeqCst), "it ran before");
+
+    let label = Rename {
+        target: SESSION.into(),
+        label: "answered".into(),
+    };
+    send(&Request::Rename(label)).await.unwrap();
+    timeout(PATIENCE, running).await.unwrap().unwrap().unwrap();
 }
 
 const NEW: &str = "session:00000000-0000-0000-0000-0000000000f0";

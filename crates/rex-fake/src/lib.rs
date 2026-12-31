@@ -26,6 +26,20 @@ const STREAM_WELCOME: u8 = 0x81;
 const STREAM_WELCOME_REST: usize = 31;
 /// Close code of a stream whose block closed.
 const BLOCK_CLOSED: u16 = 4000;
+/// The methods sent here that Rex runs one at a time on each connection.
+const ORDERED: [&str; 11] = [
+    "block.close",
+    "client.action",
+    "client.key",
+    "client.undo_close",
+    "session.close_window",
+    "session.float_block",
+    "session.focus_block",
+    "session.move_block",
+    "session.new_split",
+    "session.swap_blocks",
+    "session.zoom_block",
+];
 /// How long a test waits for something it expects.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -46,6 +60,9 @@ pub enum Answer {
     Then(Value, Vec<Value>),
     /// No response, unless [`Self::Late`] gives it.
     Silence,
+    /// No response ever, as to an action that runs on: the ordered requests that follow on the
+    /// connection wait behind it.
+    Stall,
     /// The response to the oldest request left in silence, then one to this, and these events.
     Late(Value, Value, Vec<Value>),
     /// The connection drops instead.
@@ -137,6 +154,7 @@ async fn connection(
     }
 
     let mut silent = VecDeque::new();
+    let mut stalled = false;
     while let Some(Ok(message)) = websocket.next().await {
         let Message::Text(text) = message else {
             continue;
@@ -145,13 +163,14 @@ async fn connection(
             continue;
         };
         let id = &request["id"];
+        let method = request["method"].as_str().unwrap_or("");
+        if stalled && ORDERED.contains(&method) {
+            continue;
+        }
         let envelope = |event| json!({"type": "event", "payload": event});
         let mut late = None;
         let mut events = Vec::new();
-        let response = match handler(
-            request["method"].as_str().unwrap_or(""),
-            &request["payload"],
-        ) {
+        let response = match handler(method, &request["payload"]) {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
             Answer::Then(payload, then) => {
                 events = then.into_iter().map(envelope).collect();
@@ -159,6 +178,10 @@ async fn connection(
             }
             Answer::Silence => {
                 silent.push_back(id.clone());
+                continue;
+            }
+            Answer::Stall => {
+                stalled = true;
                 continue;
             }
             Answer::Late(first, payload, then) => {

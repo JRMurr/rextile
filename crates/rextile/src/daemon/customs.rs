@@ -92,7 +92,7 @@ impl Daemon {
             false => host,
         };
         let away = |host| format!("{} is away", self.name(host));
-        let control = self.rex(host).with_context(|| away(host))?.clone();
+        let runner = self.runner(host).with_context(|| away(host))?;
 
         let mut args = json!({"action": name, "args": args, "origin": origin.name()});
         if host == LOCAL {
@@ -107,12 +107,16 @@ impl Daemon {
             args["session_id"] = json!(session);
             args["block_id"] = json!(block);
         }
+        let focused = self
+            .focus
+            .answered(pane.as_ref().map(|(session, _)| session.as_str()));
         let host = match &pane {
             Some(_) => holder,
             None => host.to_string(),
         };
         Ok(async move {
-            let reply = control.call("client.action", args).await?;
+            focused.await;
+            let reply = runner.run("client.action", args).await?;
             Ok(Ran { host, pane, reply })
         })
     }

@@ -236,13 +236,17 @@ impl Daemon {
         if self.host_of(&session) != LOCAL {
             bail!("a key bound to a Lua function does nothing in another host's panes");
         }
-        let control = self.rex(LOCAL).context("Rex is away")?.clone();
+        let runner = self.runner(LOCAL).context("Rex is away")?;
+        let focused = self.focus.answered(Some(&session));
         let key = json!({
             "session_id": session,
             "block_id": block,
             "key": chosen.key,
             "prefix": chosen.prefix,
         });
-        Ok(async move { control.call("client.key", key).await })
+        Ok(async move {
+            focused.await;
+            runner.run("client.key", key).await
+        })
     }
 }

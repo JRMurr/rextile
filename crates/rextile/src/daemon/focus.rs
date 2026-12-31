@@ -9,6 +9,7 @@ use anyhow::Result;
 use rex_client::control::{lost, refused};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use super::Daemon;
@@ -29,6 +30,8 @@ pub(super) struct Focus {
     /// The block to tell each session of after that.
     waiting: BTreeMap<String, String>,
     answers: JoinSet<Answer>,
+    /// Closed once the session's last answer came.
+    due: BTreeMap<String, watch::Receiver<()>>,
     /// The focused window is yet to be told.
     owed: bool,
     pub(super) landings: Landings,
@@ -61,6 +64,18 @@ impl Focus {
     /// The next answer from Rex; `None` if none is due.
     pub(super) async fn answer(&mut self) -> Option<Answer> {
         self.answers.join_next().await?.ok()
+    }
+
+    /// Waits until Rex has the focus it was last sent for a session. An action is to find it
+    /// there, but goes on a connection of its own.
+    pub(super) fn answered(&self, session: Option<&str>) -> impl Future<Output = ()> + use<> {
+        let due = session.and_then(|session| self.due.get(session)).cloned();
+        async move {
+            let Some(mut due) = due else {
+                return;
+            };
+            while due.changed().await.is_ok() {}
+        }
     }
 
     /// Have the focused window told once the windows are in line with Rex: it has the focus still,
@@ -168,9 +183,13 @@ impl Daemon {
 
         let (session, tab) = (session.id.clone(), tab.id.clone());
         self.focus.asked.insert(session.clone(), block.clone());
+        let (answered, due) = watch::channel(());
+        self.focus.due.insert(session.clone(), due);
         self.focus.answers.spawn(async move {
+            let revision = focusing.await.map(|focused| focused.revision);
+            drop(answered);
             Answer {
-                revision: focusing.await.map(|focused| focused.revision),
+                revision,
                 session,
                 tab,
                 block,
@@ -188,6 +207,7 @@ impl Daemon {
             revision,
         } = answer;
         self.focus.asked.remove(&session);
+        self.focus.due.remove(&session);
         let waiting = self.focus.waiting.remove(&session);
         match revision {
             Ok(revision) => {
