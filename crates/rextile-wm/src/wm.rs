@@ -174,14 +174,9 @@ pub trait Wm: Send + Sync {
     /// Focus a window of a tab, which this shows.
     async fn give_focus(&self, address: &str) -> Result<()>;
 
-    /// Focus another window of `tab`, unless the focus has left the tab.
-    async fn focus_within(&self, tab: &str, address: &str) -> Result<()> {
-        let focused = self.focused().await?;
-        if focused.is_none_or(|window| window.hidden.as_deref() != Some(tab)) {
-            return Ok(());
-        }
-        self.give_focus(address).await
-    }
+    /// Focus another window of `tab`, unless the focus has left the tab. In one step: the user may
+    /// leave it at any time.
+    async fn focus_within(&self, tab: &str, address: &str) -> Result<()>;
 
     /// Run `command` through the shell; its window, of `class`, floats over what is on screen, and
     /// takes focus.

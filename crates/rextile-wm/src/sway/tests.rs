@@ -457,6 +457,36 @@ async fn floats_windows_in_order() {
     }
 }
 
+/// Such as when the user goes elsewhere just as the tab's windows have opened.
+#[tokio::test]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+async fn leaves_the_focus_be_outside_the_tab() {
+    const TAB: &str = "rex-00000012-00000013";
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&runtime)).unwrap();
+    let blocks = ["within1", "within2"].map(|name| format!("block:{name}"));
+    open_panes(&sway, &blocks, TAB).await;
+    let windows = sway.windows().await.unwrap();
+    let mut ours = windows.iter().filter(|w| w.hidden.as_deref() == Some(TAB));
+    let (first, second) = (ours.next().unwrap(), ours.next().unwrap());
+    let focused = async || sway.focused().await.unwrap().map(|w| w.address);
+
+    sway.run(&switch(TAB)).await.unwrap();
+    for window in [first, second, first] {
+        sway.focus_within(TAB, &window.address).await.unwrap();
+        assert_eq!(focused().await.as_ref(), Some(&window.address));
+    }
+
+    sway.run(&switch("elsewhere")).await.unwrap();
+    sway.focus_within(TAB, &second.address).await.unwrap();
+    assert_eq!(focused().await, None);
+    assert!(sway.shown_tabs().await.unwrap().is_empty());
+
+    for window in [first, second] {
+        sway.close(&window.address).await.unwrap();
+    }
+}
+
 /// A window opens as asked, whatever the last one of its class was.
 #[tokio::test]
 #[ignore = "needs a sway of its own; the sway-client check starts one"]
