@@ -3,12 +3,14 @@
 mod alike;
 mod wm;
 
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::runtime::RngSeed;
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
@@ -85,18 +87,69 @@ pub fn read_parts<E: Events>(
     })
 }
 
-/// Let others run a moment, by the real clock whatever tokio's does.
+thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// When this thread's simulation began, if it had one.
+    static START: Cell<Option<tokio::time::Instant>> = const { Cell::new(None) };
+}
+
+/// Run `test` on a clock that jumps ahead once all wait. The same `seed` has it go the same way
+/// each time, if nothing in it uses another thread or reads the real clock.
+pub fn simulate<T>(seed: u64, test: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        // Which branch a `select!` looks at first.
+        .rng_seed(RngSeed::from_bytes(&seed.to_le_bytes()))
+        .start_paused(true)
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        START.set(Some(tokio::time::Instant::now()));
+        test.await
+    })
+}
+
+/// Whether this thread runs a simulation, or did.
+pub fn is_simulated() -> bool {
+    START.get().is_some()
+}
+
+/// Note what happens in a simulation, for [`logged`].
+pub fn log(what: impl FnOnce() -> String) {
+    let Some(start) = START.get() else { return };
+    let time = start.elapsed();
+    LOG.with_borrow_mut(|log| log.push(format!("{time:?} {}", what())));
+}
+
+/// What this thread's simulations noted since the last look, each after the time it was.
+pub fn logged() -> Vec<String> {
+    LOG.take()
+}
+
+/// The time to give up by: the real one, or a simulation's.
+pub fn now() -> Instant {
+    match is_simulated() {
+        true => tokio::time::Instant::now().into_std(),
+        false => Instant::now(),
+    }
+}
+
+/// Let others run a moment, by the real clock whatever tokio's does. In a simulation, let them
+/// run until all wait.
 pub async fn moment() {
     const MOMENT: Duration = Duration::from_millis(2);
+    if is_simulated() {
+        return tokio::time::sleep(MOMENT).await;
+    }
     let slept = tokio::task::spawn_blocking(|| std::thread::sleep(MOMENT));
     slept.await.expect("sleeping doesn't panic");
 }
 
-/// Wait until `check` holds, or fail after [`PATIENCE`], by the real clock.
+/// Wait until `check` holds, or fail after [`PATIENCE`].
 pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = now() + PATIENCE;
     while !check() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(now() < deadline, "timed out waiting for {what}");
         moment().await;
     }
 }

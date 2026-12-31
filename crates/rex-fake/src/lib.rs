@@ -50,6 +50,8 @@ pub enum Answer {
     Late(Value, Value, Vec<Value>),
     /// The connection drops instead.
     HangUp,
+    /// This, once so much time has passed. What comes on the connection meanwhile waits.
+    After(Duration, Box<Answer>),
 }
 
 type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
@@ -148,10 +150,15 @@ async fn connection(
         let envelope = |event| json!({"type": "event", "payload": event});
         let mut late = None;
         let mut events = Vec::new();
-        let response = match handler(
+        let mut answer = handler(
             request["method"].as_str().unwrap_or(""),
             &request["payload"],
-        ) {
+        );
+        while let Answer::After(time, then) = answer {
+            tokio::time::sleep(time).await;
+            answer = *then;
+        }
+        let response = match answer {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
             Answer::Then(payload, then) => {
                 events = then.into_iter().map(envelope).collect();
@@ -168,6 +175,7 @@ async fn connection(
                 json!({"type": "response", "id": id, "payload": payload})
             }
             Answer::HangUp => return,
+            Answer::After(..) => unreachable!("waited for above"),
             Answer::Refuse(code) => {
                 let error = json!({"code": code, "message": "refused by the test"});
                 json!({"type": "response", "id": id, "error": error})

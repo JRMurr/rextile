@@ -1,0 +1,3 @@
+# For `rng_seed` in the daemon's simulated tests. packaging/build.sh does without it.
+[build]
+rustflags = ["--cfg", "tokio_unstable"]

@@ -1,6 +1,6 @@
 //! The control connection: JSON requests and responses over one WebSocket.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -76,7 +76,8 @@ impl Control {
 
         let (requests, mut pending_requests) = mpsc::channel::<(String, Value, Reply)>(16);
         tokio::spawn(async move {
-            let mut pending: HashMap<String, Reply> = HashMap::new();
+            // In order, for the calls to fail in the same one each time.
+            let mut pending: BTreeMap<String, Reply> = BTreeMap::new();
             let mut next_id = 0u64;
             let mut heartbeat = Heartbeat::new();
             loop {

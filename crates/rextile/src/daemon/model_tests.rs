@@ -1,7 +1,7 @@
 //! The daemon against a Rex that changes its session when asked, and that Rex against the real
 //! one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +17,9 @@ use super::rig::{Clock, Rig, SESSION, SPAWN_TIMEOUT, one_session};
 use crate::model::{
     Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, class_block, workspace,
 };
-use crate::testing::{Answer, FakeWm, PATIENCE, Speed, eventually, moment, scratch};
+use crate::testing::{
+    Answer, FakeWm, PATIENCE, Speed, eventually, log, logged, moment, now, scratch, simulate,
+};
 use crate::wm::{Event, Wm};
 use rextile_ipc::{MoveTab, Rename, Request, Side, send};
 
@@ -71,6 +73,8 @@ struct Held {
     /// The blocks Rex was asked to focus.
     focused: Vec<String>,
     line: Line,
+    /// How long it takes over its next answers, over and over.
+    delays: VecDeque<Duration>,
 }
 
 /// The connection to Rex.
@@ -104,6 +108,17 @@ impl Rex {
         let _ = send(&Request::NewTab(SESSION.into())).await;
         args["session_id"] = json!(SESSION);
         let _ = self.0.lock().unwrap().model.call(method, &args);
+    }
+
+    fn answer_late(&self, method: &str, payload: &Value) -> Answer {
+        log(|| format!("Rex is asked {method} {payload}"));
+        let answer = self.answer(method, payload);
+        let delays = &mut self.0.lock().unwrap().delays;
+        delays.rotate_left(delays.len().min(1));
+        match delays.back() {
+            Some(&delay) => Answer::After(delay, Box::new(answer)),
+            None => answer,
+        }
     }
 
     fn answer(&self, method: &str, payload: &Value) -> Answer {
@@ -165,10 +180,14 @@ async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
         asked: 0,
         focused: Vec::new(),
         line: Line::Up,
+        delays: VecDeque::new(),
     })));
     let asked = rex.clone();
     let clock = Clock::stop();
-    let mut rig = Rig::start(name, move |method, payload| asked.answer(method, payload)).await;
+    let mut rig = Rig::start(name, move |method, payload| {
+        asked.answer_late(method, payload)
+    })
+    .await;
     rig.clock = Some(clock);
     show_all(&rig, &rex).await;
     (rig, rex)
@@ -335,9 +354,9 @@ async fn settled(rig: &Rig, rex: &Rex) {
 }
 
 async fn heard(rex: &Rex, before: usize) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = now() + PATIENCE;
     while rex.asked() == before {
-        assert!(Instant::now() < deadline, "Rex wasn't asked");
+        assert!(now() < deadline, "Rex wasn't asked");
         moment().await;
     }
 }
@@ -1302,28 +1321,66 @@ enum Pace {
     Overlapping,
 }
 
+/// How long Rex takes to answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Answers {
+    AtOnce,
+    /// It varies.
+    Late,
+}
+
+// TODO: draw late answers here and below, once a split keeps the focus when Rex is slow to take
+// the focus change before it.
 #[hegel::test(test_cases = 20)]
 fn the_windows_follow_rex(tc: hegel::TestCase) {
-    follow(&tc);
+    follow(&tc, Answers::AtOnce);
 }
 
 #[hegel::test(test_cases = 150)]
 #[ignore = "takes a while; the rextile-rex check runs it"]
 fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
-    follow(&tc);
+    follow(&tc, Answers::AtOnce);
+}
+
+/// What happens in the cases of `seed`, whether the windows follow Rex in them or not.
+fn run(seed: u64) -> Vec<String> {
+    let settings = hegel::Settings::new()
+        .seed(Some(seed))
+        .test_cases(5)
+        .phases([hegel::Phase::Generate])
+        .database(hegel::Database::Disabled)
+        .verbosity(hegel::Verbosity::Quiet);
+    let cases = hegel::Hegel::new(|tc| follow(&tc, Answers::Late)).settings(settings);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases.run()));
+    logged()
+}
+
+/// Else a failure of the tests above can't be looked into.
+#[test]
+fn a_seed_gives_the_same_run_each_time() {
+    for seed in 0..4 {
+        let first = run(seed);
+        assert!(first.len() > 100, "hardly anything happened: {first:?}");
+        let again = run(seed);
+        // The first line that differs says more than all of them.
+        for (n, (was, is)) in first.iter().zip(&again).enumerate() {
+            assert_eq!(was, is, "seed {seed}, line {n}");
+        }
+        assert_eq!(first.len(), again.len(), "seed {seed}");
+    }
 }
 
 const MOST_STEPS: usize = 20;
 /// More than the daemon makes of the window manager for most commands.
 const MOST_CALLS: usize = 15;
 
+/// How many milliseconds Rex may take over an answer.
+const DELAYS: [u64; 5] = [0, 0, 5, 20, 400];
+const MOST_DELAYS: usize = 8;
+
 /// Whatever the user and other clients do, the windows end up as Rex has them.
-fn follow(tc: &hegel::TestCase) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
+fn follow(tc: &hegel::TestCase, answers: Answers) {
+    simulate(tc.draw(gs::integers()), async {
         let first = match tc.draw(gs::booleans()) {
             true => with_floats(),
             false => two_tabs(),
@@ -1332,6 +1389,11 @@ fn follow(tc: &hegel::TestCase) {
         let (mut rig, rex) = start_with("anything", first).await;
         rig.wm
             .set_speed(tc.draw(gs::sampled_from(vec![Speed::Prompt, Speed::Held])));
+        if answers == Answers::Late {
+            let delay = gs::sampled_from(DELAYS.map(Duration::from_millis).to_vec());
+            let delays = tc.draw(gs::vecs(delay).max_size(MOST_DELAYS));
+            rex.0.lock().unwrap().delays = delays.into();
+        }
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(MOST_STEPS)) {
             step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {
