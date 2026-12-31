@@ -80,7 +80,7 @@ struct State {
     focused: Option<String>,
     /// The addresses of windows, the one focused last at the end.
     used: Vec<String>,
-    /// The addresses of windows that never had the focus.
+    /// The addresses of windows that never had the focus, or that Hyprland forgot had it.
     fresh: BTreeSet<String>,
     /// The fresh window that got the focus last, unless one that had it before did since.
     guessed: Option<String>,
@@ -172,9 +172,23 @@ impl State {
             self.focus(Some(&address));
             return;
         }
-        // It is the last to get it.
-        self.fresh.insert(address.clone());
-        self.used.insert(0, address);
+        self.unused(address);
+    }
+
+    /// The window is the last to get the focus in its tab, as if it never had it.
+    fn unused(&mut self, address: String) {
+        self.used.retain(|a| *a != address);
+        self.used.insert(0, address.clone());
+        self.fresh.insert(address);
+    }
+
+    /// Hyprland forgets that a window had the focus once it moves without it.
+    fn forget_focus(&mut self, address: &str) {
+        let focused = |w: &Placed| Some(&w.class) == self.focused.as_ref();
+        let moved = self.windows.iter().find(|w| w.address == address);
+        if self.like == Like::Hyprland && !moved.is_some_and(focused) {
+            self.unused(address.into());
+        }
     }
 
     fn remove(&mut self, address: &str) -> Result<()> {
@@ -302,9 +316,7 @@ impl FakeWm {
             return;
         }
         if let Some(guessed) = state.guessed.take() {
-            state.used.retain(|a| *a != guessed);
-            state.used.insert(0, guessed.clone());
-            state.fresh.insert(guessed);
+            state.unused(guessed);
         }
         let mut windows = state.windows.iter();
         let picked = windows.find(|w| w.class == class).expect("it is open");
@@ -715,8 +727,10 @@ impl Wm for FakeWm {
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         let mut state = self.called();
         let window = state.window(address)?;
-        window.hidden = Some(tab.into());
         let class = window.class.clone();
+        if window.hidden.replace(tab.into()).as_deref() != Some(tab) {
+            state.forget_focus(address);
+        }
         if state.focused == Some(class) && state.shown.as_deref() != Some(tab) {
             state.refocus();
         }
@@ -737,6 +751,7 @@ impl Wm for FakeWm {
             return Ok(());
         }
         let class = window.class.clone();
+        state.forget_focus(address);
         if state.focused == Some(class) && state.shown.is_some() {
             state.refocus();
         }

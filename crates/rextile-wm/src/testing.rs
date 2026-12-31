@@ -14,7 +14,7 @@ use tokio::runtime::RngSeed;
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
-pub use alike::{ByHand, does_as_the_fake};
+pub use alike::{ByHand, does_as_the_fake, follows_the_fake};
 pub use rex_fake::{Answer, PATIENCE, fake_rex, scratch};
 pub use wm::{FakeWm, Like, Speed};
 

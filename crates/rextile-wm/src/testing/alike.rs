@@ -23,31 +23,28 @@ pub trait ByHand: Wm {
     async fn take_out(&self, class: &str) -> Result<()>;
 }
 
+const TABS: [&str; 2] = ["rex-0000000e-0000000a", "rex-0000000e-0000000b"];
+
+/// A class no window had yet: sway goes by the first tab a class was opened in, also once its
+/// window is gone.
+fn new_class() -> String {
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+    let n = OPENED.fetch_add(1, Ordering::Relaxed);
+    block_class(&format!("block:twin{n}"))
+}
+
 /// Windows, tabs and the focus end up in `real` as in the fake.
 pub fn does_as_the_fake<W: ByHand>(tc: &hegel::TestCase, real: &W) {
     use hegel::generators::{integers, sampled_from};
 
-    const TABS: [&str; 2] = ["rex-0000000e-0000000a", "rex-0000000e-0000000b"];
     const STEPS: usize = 12;
-    // Sway goes by the first tab a class was opened in, also once its window is gone.
-    static OPENED: AtomicUsize = AtomicUsize::new(0);
-
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        let fake = FakeWm::default();
-        fake.set_like(W::LIKE);
-        // Of an earlier case or test, maybe on another output.
-        for tab in real.shown_tabs().await.unwrap() {
-            real.hide(&tab).await.unwrap();
-        }
-        real.leave().await.unwrap();
-        for window in real.windows().await.unwrap() {
-            real.close(&window.address).await.unwrap();
-        }
-        settle(real, &fake).await;
+        let fake = begin(real).await;
+        let mut steps = Vec::new();
 
         for _ in 0..tc.draw(integers::<usize>().min_value(4).max_value(STEPS)) {
             let what = [
@@ -68,55 +65,90 @@ pub fn does_as_the_fake<W: ByHand>(tc: &hegel::TestCase, real: &W) {
                 continue;
             }
             let class = match what {
-                "spawn" => {
-                    let n = OPENED.fetch_add(1, Ordering::Relaxed);
-                    block_class(&format!("block:twin{n}"))
-                }
+                "spawn" => new_class(),
                 "show" | "hide" => String::new(),
                 _ => tc.draw(sampled_from(open)),
             };
-            tc.note(&format!("{what} {class} {tab}"));
-            // The user takes it to a workspace of their own, and looks at it there.
-            if what == "take out" {
-                real.take_out(&class).await.unwrap();
-
-                fake.take_out(&class_block(&class).unwrap());
-                fake.focus(Some(&class));
-                if let Some(shown) = fake.shown() {
-                    fake.hide(&shown).await.unwrap();
-                }
-                settle(real, &fake).await;
-                continue;
-            }
-            for wm in [real as &dyn Wm, &fake] {
-                let windows = wm.windows().await.unwrap();
-                let window = windows.into_iter().find(|w| w.class == class);
-                let address = window
-                    .as_ref()
-                    .map(|w| w.address.as_str())
-                    .unwrap_or_default();
-                match what {
-                    "spawn" => {
-                        let foot = format!("foot --app-id {class} sleep 600");
-                        wm.spawn(&foot, &class, tab, Manner::Tiled).await.unwrap();
-                    }
-                    "show" => wm.show(tab).await.unwrap(),
-                    "hide" => wm.hide(tab).await.unwrap(),
-                    "move" => wm.move_to(address, tab).await.unwrap(),
-                    "close" => wm.close(address).await.unwrap(),
-                    "release" => wm.release(address).await.unwrap(),
-                    // The daemon does so on screen only.
-                    _ => {
-                        let home = window.as_ref().and_then(|w| w.hidden.clone());
-                        if fake.shown() == home {
-                            wm.give_focus(address).await.unwrap();
-                        }
-                    }
-                }
-            }
-            settle(real, &fake).await;
+            let told = format!("{what} {class} {tab}");
+            tc.note(&told);
+            steps.push(told);
+            step(real, &fake, (what, &class, tab), &steps).await;
         }
     });
+}
+
+/// These steps too: what to do, with which window by number, and in which of [`TABS`].
+pub async fn follows_the_fake<W: ByHand>(real: &W, steps: &[(&str, usize, usize)]) {
+    let fake = begin(real).await;
+    let classes: Vec<String> = steps.iter().map(|_| new_class()).collect();
+    let told: Vec<String> = steps.iter().map(|step| format!("{step:?}")).collect();
+    for (n, (what, window, tab)) in steps.iter().enumerate() {
+        let now = (*what, classes[*window].as_str(), TABS[*tab]);
+        step(real, &fake, now, &told[..=n]).await;
+    }
+}
+
+/// No windows, and no tab on screen.
+async fn begin<W: ByHand>(real: &W) -> FakeWm {
+    let fake = FakeWm::default();
+    fake.set_like(W::LIKE);
+    // Of an earlier case or test, maybe on another output.
+    for tab in real.shown_tabs().await.unwrap() {
+        real.hide(&tab).await.unwrap();
+    }
+    real.leave().await.unwrap();
+    for window in real.windows().await.unwrap() {
+        real.close(&window.address).await.unwrap();
+    }
+    settle(real, &fake, &[]).await;
+    fake
+}
+
+/// Do this in both, the last of `steps`.
+async fn step<W: ByHand>(
+    real: &W,
+    fake: &FakeWm,
+    (what, class, tab): (&str, &str, &str),
+    steps: &[String],
+) {
+    // The user takes it to a workspace of their own, and looks at it there.
+    if what == "take out" {
+        real.take_out(class).await.unwrap();
+
+        fake.take_out(&class_block(class).unwrap());
+        fake.focus(Some(class));
+        if let Some(shown) = fake.shown() {
+            fake.hide(&shown).await.unwrap();
+        }
+        return settle(real, fake, steps).await;
+    }
+    for wm in [real as &dyn Wm, fake] {
+        let windows = wm.windows().await.unwrap();
+        let window = windows.into_iter().find(|w| w.class == class);
+        let address = window
+            .as_ref()
+            .map(|w| w.address.as_str())
+            .unwrap_or_default();
+        match what {
+            "spawn" => {
+                let foot = format!("foot --app-id {class} sleep 600");
+                wm.spawn(&foot, class, tab, Manner::Tiled).await.unwrap();
+            }
+            "show" => wm.show(tab).await.unwrap(),
+            "hide" => wm.hide(tab).await.unwrap(),
+            "move" => wm.move_to(address, tab).await.unwrap(),
+            "close" => wm.close(address).await.unwrap(),
+            "release" => wm.release(address).await.unwrap(),
+            // The daemon does so on screen only.
+            _ => {
+                let home = window.as_ref().and_then(|w| w.hidden.clone());
+                if fake.shown() == home {
+                    wm.give_focus(address).await.unwrap();
+                }
+            }
+        }
+    }
+    settle(real, fake, steps).await;
 }
 
 /// What of the windows the fake has to get right.
@@ -148,7 +180,7 @@ impl Seen {
 
 /// Wait until `real` is as the fake is. Once it wasn't, not for long: hegel then looks for a
 /// smaller case, which takes many.
-async fn settle(real: &dyn Wm, fake: &FakeWm) {
+async fn settle(real: &dyn Wm, fake: &FakeWm, steps: &[String]) {
     const BRIEFLY: Duration = Duration::from_millis(300);
     static DIFFERED: AtomicBool = AtomicBool::new(false);
     let patience = match DIFFERED.load(Ordering::Relaxed) {
@@ -167,8 +199,12 @@ async fn settle(real: &dyn Wm, fake: &FakeWm) {
             return fake.pick(&class);
         }
         if Instant::now() > deadline {
-            DIFFERED.store(true, Ordering::Relaxed);
-            panic!("it: {is:?}, the fake: {wanted:?}");
+            let differed = format!("it: {is:?}, the fake: {wanted:?}");
+            // What hegel ends on may differ for being slow only.
+            if !DIFFERED.swap(true, Ordering::Relaxed) {
+                eprintln!("first differed after {steps:#?}: {differed}");
+            }
+            panic!("{differed}");
         }
         moment().await;
     }

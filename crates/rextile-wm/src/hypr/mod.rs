@@ -637,7 +637,8 @@ mod tests {
     use super::*;
     use crate::model::Intent;
     use crate::testing::{
-        ByHand, Like, PATIENCE, does_as_the_fake, draw_parts, moment, read_parts, scratch,
+        ByHand, Like, PATIENCE, does_as_the_fake, draw_parts, follows_the_fake, moment, read_parts,
+        scratch,
     };
     use crate::wm::Events as _;
     use std::time::Instant;
@@ -667,6 +668,34 @@ mod tests {
     fn the_fake_does_as_hyprland_does(tc: hegel::TestCase) {
         let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
         does_as_the_fake(&tc, &Hypr::running(Path::new(&dir)).unwrap());
+    }
+
+    /// The window that moves had the focus before, but not as it moves.
+    #[tokio::test]
+    #[ignore = "needs a Hyprland of its own; the vm-hypr-client check starts one"]
+    async fn a_window_moved_without_the_focus_is_as_one_that_never_had_it() {
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let hypr = Hypr::running(Path::new(&dir)).unwrap();
+        let into_a_tab = [
+            ("spawn", 0, 0),
+            ("take out", 0, 0),
+            ("move", 0, 1),
+            ("move", 0, 0),
+            ("spawn", 1, 0),
+            ("show", 0, 0),
+        ];
+        follows_the_fake(&hypr, &into_a_tab).await;
+
+        let out_of_one = [
+            ("show", 0, 1),
+            ("spawn", 0, 1),
+            ("spawn", 1, 0),
+            ("move", 0, 0),
+            ("release", 0, 1),
+            ("release", 1, 0),
+            ("hide", 0, 1),
+        ];
+        follows_the_fake(&hypr, &out_of_one).await;
     }
 
     /// Such as while NixOS switches, which reloads twice.
