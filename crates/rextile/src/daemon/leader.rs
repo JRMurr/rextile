@@ -22,8 +22,8 @@ use super::customs::Origin;
 use super::serve::answer;
 use crate::model::{LOCAL, block_class};
 use crate::wm::Binds;
-use rextile_pane::leader::{Binding, Chosen};
-use rextile_pane::operate::Task;
+use rextile_ipc::leader::{Binding, Chosen};
+use rextile_ipc::operate::Task;
 
 /// How long Rex may take to tell its bindings: later, the user has gone on.
 const PATIENCE: Duration = Duration::from_secs(2);

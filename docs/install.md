@@ -100,7 +100,7 @@ have. Then [set it up](#set-it-up).
 ### From source
 
 You need git, a C compiler, [rustup](https://rustup.rs) and
-[Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library rextile uses.
+[Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library `rextile-term` uses.
 `rextile-term` also needs the development packages of Wayland, xkbcommon, Fontconfig and FreeType.
 The build takes a few minutes.
 

@@ -9,8 +9,8 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 
 use super::Daemon;
-use rextile_pane::operate::Task;
-use rextile_vt::copying::Operation;
+use rextile_ipc::copying::Operation;
+use rextile_ipc::operate::Task;
 
 const NOT_THERE: &str = "only rextile-term's windows can do this";
 
@@ -75,7 +75,7 @@ mod tests {
     use crate::daemon::rig::{BLOCK, Rig, SESSION, one_session};
     use crate::model::block_class;
     use crate::testing::PATIENCE;
-    use rextile_pane::ipc::{Request, open, send};
+    use rextile_ipc::{Request, open, send};
 
     use super::*;
 

@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
+use crate::drag::Offer;
 use gpui::{ExternalDragPayload, FileDragPaths};
-use rextile_pane::drag::Offer;
 use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 
 /// How long the window waits for the files once the pointer leaves it: gpui asks just once.

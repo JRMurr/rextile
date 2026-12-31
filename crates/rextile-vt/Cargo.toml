@@ -10,7 +10,7 @@ ghostty-vt = "=0.9.0"
 # Only to turn on `pkg-config`: link nix/ghostty.nix's prebuilt libghostty-vt instead of running Zig.
 ghostty-vt-sys = { version = "=0.9.0", features = ["pkg-config"] }
 png = "0.18"
-serde.workspace = true
+rextile-ipc.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

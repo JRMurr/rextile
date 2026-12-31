@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::testing::{Answer, FakeWm, PATIENCE, Speed, eventually, moment, scratch};
 use crate::wm::{Event, Wm};
-use rextile_pane::ipc::{MoveTab, Rename, Request, Side, send};
+use rextile_ipc::{MoveTab, Rename, Request, Side, send};
 
 const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
 const RIGHT: &str = "window:00000000-0000-0000-0000-00000000000b";

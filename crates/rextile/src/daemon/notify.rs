@@ -8,13 +8,13 @@ use std::time::Duration;
 use anyhow::Result;
 use futures_util::StreamExt;
 use rex_client::event::BlockEvent;
+use rextile_wm::title;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zbus::Variant;
 
 use super::Daemon;
 use crate::model::{Session, Window, block_class, workspace};
-use crate::title;
 
 const EVENT: &str = "desktop_notification";
 

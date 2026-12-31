@@ -1,21 +1,16 @@
 [package]
-name = "rextile-pane"
+name = "rextile-ipc"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-percent-encoding.workspace = true
 rex-client.workspace = true
-rextile-vt.workspace = true
 rextile-wm.workspace = true
-rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
-tar.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
-uuid.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 hegeltest.workspace = true

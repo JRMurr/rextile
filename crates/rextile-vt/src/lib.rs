@@ -1,4 +1,4 @@
-//! The terminal side of a pane: what is drawn, titled and typed.
+//! The terminal side of a pane: what is drawn and typed.
 
 pub mod arrival;
 pub mod copying;
@@ -11,4 +11,3 @@ pub mod picture;
 pub mod screen;
 pub mod search;
 pub mod theme;
-pub mod title;

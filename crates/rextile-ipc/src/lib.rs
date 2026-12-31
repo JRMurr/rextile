@@ -1,16 +1,22 @@
-//! The daemon's Unix socket: one JSON request line, then one JSON reply line or a stream of
-//! states.
+//! What the daemon, its commands and `rextile-term` tell each other, over the daemon's Unix socket:
+//! one JSON request line, then one JSON reply line or a stream of states.
+
+pub mod call;
+pub mod copying;
+pub mod leader;
+pub mod operate;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rextile_vt::copying::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
+
+use copying::Operation;
 
 const SOCKET: &str = "rextile.sock";
 

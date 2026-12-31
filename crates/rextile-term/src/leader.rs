@@ -1,7 +1,7 @@
 //! Rex's key bindings, for the keys that follow a leader key.
 
 use gpui::{Keystroke, Modifiers};
-use rextile_pane::leader::{Binding, Chosen};
+use rextile_ipc::leader::{Binding, Chosen};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 

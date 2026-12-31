@@ -60,8 +60,8 @@ use prompts::{Prompts, Reply};
 use reader::{News, Read, Up};
 use rex_client::control::{Control, Lost, unless_lost};
 use rex_client::event::Event as RexEvent;
-use rextile_pane::call::Call;
-use rextile_pane::ipc;
+use rextile_ipc as ipc;
+use rextile_ipc::call::Call;
 use sessions::Sessions;
 
 const TICK: Duration = Duration::from_secs(1);

@@ -9,9 +9,9 @@ use tokio::net::unix::OwnedWriteHalf;
 use super::Daemon;
 use super::serve::answer;
 use rex_client::control::unless_lost;
-use rextile_pane::ipc::{Request, Side};
-use rextile_pane::operate::{Task, operation};
-use rextile_vt::copying::Operation;
+use rextile_ipc::copying::Operation;
+use rextile_ipc::operate::{Task, operation};
+use rextile_ipc::{Request, Side};
 
 /// What the names of copy mode's actions start with.
 const COPY_MODE: &str = "pane.copy_mode.";

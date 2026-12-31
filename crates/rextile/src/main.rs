@@ -19,12 +19,10 @@ use clap::{Parser, Subcommand};
 
 use config::Config;
 use listing::ForwardEntry;
-use rextile_pane::ipc::{
-    self, MoveTab, Native, NewHost, NewSession, Open, Place, Rename, Request, RunAction,
-    SendWindow, Side,
+use rextile_ipc::{
+    self as ipc, MoveTab, Native, NewHost, NewSession, Open, Place, Rename, Request, RunAction,
+    SendWindow, Side, operate,
 };
-use rextile_pane::operate;
-use rextile_vt::title;
 #[cfg(test)]
 use rextile_wm::testing;
 use rextile_wm::{changes, model, wm};

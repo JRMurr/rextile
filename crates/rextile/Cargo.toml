@@ -10,8 +10,7 @@ crossterm.workspace = true
 futures-util.workspace = true
 percent-encoding.workspace = true
 rex-client.workspace = true
-rextile-pane.workspace = true
-rextile-vt.workspace = true
+rextile-ipc.workspace = true
 rextile-wm.workspace = true
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true

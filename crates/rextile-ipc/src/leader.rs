@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
-use crate::ipc::{self, Reply, Request};
+use crate::{self as ipc, Reply, Request};
 
 /// What `client.keymap` has for a key, or for several in a row.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

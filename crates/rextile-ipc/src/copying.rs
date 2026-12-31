@@ -114,7 +114,8 @@ pub enum Again {
 }
 
 impl Again {
-    pub(super) fn of(self, last: Direction) -> Direction {
+    /// The way of one that repeats `last`.
+    pub fn of(self, last: Direction) -> Direction {
         match (self, last) {
             (Self::Same, _) => last,
             (Self::Opposite, Direction::Forward) => Direction::Backward,

@@ -6,7 +6,7 @@ use crate::daemon::rig::{PICKER, Rig, one_session};
 use crate::listing::tests::{hiding, session, tab};
 use crate::listing::{self, ForwardEntry, HostEntry, SessionEntry};
 use crate::testing::scratch;
-use rextile_pane::ipc::{ListedPort, Listener};
+use rextile_ipc::{ListedPort, Listener};
 
 const ATTIC: &str = "attic";
 

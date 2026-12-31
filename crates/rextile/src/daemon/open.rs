@@ -24,7 +24,7 @@ use rex_client::{
     control::{Block, Control},
     cp,
 };
-use rextile_pane::ipc::{self, ListedPort, Listener};
+use rextile_ipc::{self as ipc, ListedPort, Listener};
 
 const FILE: &str = "file://";
 const HTTP_PORT: u16 = 80;
