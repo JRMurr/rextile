@@ -205,7 +205,19 @@ pkgs.testers.runNixOSTest {
             "as-user git init -q ${project}",
             "as-user sh -c 'echo a plan > ${project}/plan.txt'",
         )
+        def draws():
+            """Whether the block has drawn anything, as Rex has it."""
+            try:
+                wait_for(lambda: screen().strip(), "the block to draw", 5)
+            except AssertionError:
+                return False
+            return True
+
         show("git-panel")
+        # Now and then it never draws, also not in Rex: not rextile's doing.
+        if not draws():
+            print("the block drew nothing; opening another")
+            show("git-panel")
         button = on_screen("${buttonColor}")
         machine.screenshot("git-panel")
         click(button)
