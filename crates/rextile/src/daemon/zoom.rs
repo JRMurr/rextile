@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::Daemon;
-use super::change::{After, Outcome};
+use super::change::{After, Outcome, Then};
 use crate::model::{Session, Window, block_class, class_block, workspace};
 use crate::wm::{Placed, Zoom};
 
@@ -30,8 +30,12 @@ impl Daemon {
             .map(|(session, tab)| (workspace(&session.id, &tab.id), tab.zoomed.clone()))
             // So does the window focused in a tab that is shown.
             .filter(|(tab, _)| self.shown.contains(tab))
+            // The user zoomed one there, which Rex is yet to.
+            .filter(|(tab, _)| !self.changes.zoomed.contains(tab))
             .collect();
-        self.zooms.retain(|tab, _| wanted.contains_key(tab));
+        let zoomed = &self.changes.zoomed;
+        self.zooms
+            .retain(|tab, _| wanted.contains_key(tab) || zoomed.contains(tab));
 
         for (tab, block) in wanted {
             if self.zooms.get(&tab) == Some(&block) {
@@ -135,10 +139,15 @@ impl Daemon {
                 Zoom::Out => self.focus.strays(&window, &block),
             }
             // If Rex doesn't take it, the next sync undoes it.
-            self.zooms.insert(tab, filling);
+            self.zooms.insert(tab.clone(), filling);
             let args = args(&session, &block, zoom);
-            if let Err(err) = self.change::<Value>(&session, METHOD, args).await {
-                eprintln!("rextile: {METHOD}: {err:#}");
+            let after = After::ZoomByHand(tab.clone());
+            match self.send_change(&session, METHOD, args, after).await {
+                Ok(sent) => {
+                    self.changes.zoomed.push(tab);
+                    self.follow_up(Ok(sent), Then::Log(METHOD));
+                }
+                Err(err) => eprintln!("rextile: {METHOD}: {err:#}"),
             }
         }
         Ok(())

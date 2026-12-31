@@ -1,6 +1,6 @@
-//! What Rex is sent that changes a session, for a command. Rex may take long over it: it runs
-//! these one at a time, and an action among them. So the daemon goes on, and takes in the outcome
-//! once Rex answers.
+//! What Rex is sent that changes a session, for a command or as the user changed the windows. Rex
+//! may take long over it: it runs these one at a time, and an action among them. So the daemon goes
+//! on, and takes in the outcome once Rex answers.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::Daemon;
+use super::arrange::{Rearranging, Relayed, Taken};
 use super::client_actions::Queue;
 use super::focus::Change;
 use super::landing::MENU_CLOSES;
@@ -75,6 +76,11 @@ pub(super) enum After {
         reveal: Reveal,
     },
     UndoClose(OnScreen),
+    /// The user moved or resized windows, and Rex is to follow.
+    Relay(Relayed),
+    Rearrange(Rearranging),
+    /// The user zoomed a window of this tab, or restored it.
+    ZoomByHand(String),
 }
 
 /// A tab to show, by workspace.
@@ -95,6 +101,8 @@ pub(super) enum Then {
     Answer(OwnedWriteHalf),
     /// Go on with what an action queued.
     Perform(Queue),
+    /// Log it if this method failed.
+    Log(&'static str),
 }
 
 pub(super) struct Done {
@@ -125,6 +133,30 @@ pub(super) struct Changes {
     due: BTreeMap<String, usize>,
     /// What waits for those, the oldest first.
     held: VecDeque<(Held, Then)>,
+    /// The blocks whose window the user dropped where Rex is yet to have them: they are to stay.
+    pub(super) dropped: Vec<String>,
+    /// The tabs in which the user zoomed or restored a window, by workspace, which Rex is yet to.
+    pub(super) zoomed: Vec<String>,
+    /// The tabs that the user laid out anew, by workspace, once for each change of it that Rex is
+    /// yet to make. They aren't laid out by what Rex has until then.
+    pub(super) laid_out: Vec<String>,
+    pub(super) rearranging: Rearrangements,
+}
+
+/// Those that only the windows told of, which are compared with what Rex has.
+#[derive(Default)]
+pub(super) struct Rearrangements {
+    /// How many changes Rex is yet to answer.
+    pub due: usize,
+    /// The user may have changed more since.
+    pub again: bool,
+}
+
+/// Remove one of those equal to `item`.
+pub(super) fn remove_one(from: &mut Vec<String>, item: &str) {
+    if let Some(at) = from.iter().position(|i| i == item) {
+        from.remove(at);
+    }
 }
 
 impl Changes {
@@ -241,6 +273,11 @@ impl Daemon {
             // Whoever ran it may be gone.
             Then::Answer(mut client) => drop(answer(&mut client, made).await),
             Then::Perform(queue) => self.perform_queued(queue, made.map(drop)).await,
+            Then::Log(method) => {
+                if let Err(err) = made {
+                    eprintln!("rextile: {method}: {err:#}");
+                }
+            }
         }
     }
 
@@ -251,6 +288,25 @@ impl Daemon {
             After::Split(change) => {
                 self.take_in_split(&done.host, &done.session, change, done.answer)
                     .await
+            }
+            After::Relay(relayed) => {
+                let taken_in = self.relayed(relayed, Taken::of(&done.answer)).await;
+                done.answer.and_then(|made| taken_in.map(|()| made))
+            }
+            After::Rearrange(rearranging) => {
+                let taken_in = self
+                    .rearranged_one(rearranging, Taken::of(&done.answer))
+                    .await;
+                done.answer.and_then(|made| taken_in.map(|()| made))
+            }
+            After::ZoomByHand(tab) => {
+                remove_one(&mut self.changes.zoomed, &tab);
+                // If Rex didn't take it, this undoes it.
+                let taken_in = match &done.answer {
+                    Ok(_) => self.take_in(&done.host, &done.session).await,
+                    Err(_) => self.sync().await,
+                };
+                done.answer.and_then(|made| taken_in.map(|()| made))
             }
             after => {
                 self.take_in_change(&done.host, &done.session, after, done.answer)
@@ -287,7 +343,9 @@ impl Daemon {
         };
 
         match after {
-            After::Split(_) => unreachable!("taken in apart"),
+            After::Split(_) | After::Relay(_) | After::Rearrange(_) | After::ZoomByHand(_) => {
+                unreachable!("taken in apart")
+            }
             After::Nothing | After::Close => self.take_in(host, session).await?,
             After::Float(block, home) => {
                 self.take_in(host, session).await?;

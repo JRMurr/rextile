@@ -393,7 +393,13 @@ impl FakeWm {
     /// The user lays a tab out anew, and only a binding's event hints at it.
     pub fn rearrange(&self, rearranged: Rearranged) {
         let mut state = self.state();
-        state.rearranged.push(rearranged);
+        // Told once, as from the first to the last.
+        let mut told = state.rearranged.iter_mut();
+        match told.find(|earlier| earlier.tab == rearranged.tab) {
+            Some(earlier) => earlier.now = rearranged.now,
+            None => state.rearranged.push(rearranged),
+        }
+        state.rearranged.retain(|told| told.was != told.now);
         state.tell(Event::BindingRan);
     }
 

@@ -44,6 +44,7 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use arrange::Manner;
 use calls::CallOn;
 use change::Changes;
 use client_actions::Finished;
@@ -571,14 +572,11 @@ impl Daemon {
                 self.send_home(&block).await?;
             }
             Event::Arranged(intent) => {
-                let dropped = self.held.take().is_some();
-                self.relay(intent.clone()).await;
-                if !dropped {
-                    return Ok(());
-                }
-                // It may be in another tab, where Rex has it by now, or doesn't take it.
-                self.reread(&intent).await?;
-                self.focus.owe();
+                let manner = match self.held.take() {
+                    Some(_) => Manner::Dropped,
+                    None => Manner::InPlace,
+                };
+                return self.relay(intent, manner).await;
             }
             Event::FloatDropped { block } => {
                 self.held = None;
@@ -652,6 +650,8 @@ impl Daemon {
             Known::Partly
         };
         let laid_out = self.pushed.keys().cloned().collect();
+        let held = self.held.iter().chain(&self.changes.dropped);
+        let held: Vec<String> = held.cloned().collect();
         let actions = plan(&World {
             sessions: &sessions,
             laid_out: &laid_out,
@@ -659,7 +659,7 @@ impl Daemon {
             windows: &self.windows,
             opened: &self.opened,
             spawning: &spawning,
-            held: self.held.as_ref(),
+            held: &held,
         });
 
         // Before the trees, which are of what is left tiled.
@@ -772,7 +772,7 @@ impl Daemon {
             }
         }
         for (tab, tree) in wanted {
-            if self.pushed.get(&tab) == Some(&tree) {
+            if self.pushed.get(&tab) == Some(&tree) || self.changes.laid_out.contains(&tab) {
                 continue;
             }
             let arranged = match &tree {

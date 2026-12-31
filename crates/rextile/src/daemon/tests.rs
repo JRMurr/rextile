@@ -7,7 +7,7 @@ use crate::model::{
     workspace,
 };
 use crate::testing::{
-    Answer, FakeWm, PATIENCE, Speed, eventually, fake_rex, moment, scratch, view,
+    Answer, FakeWm, PATIENCE, Speed, eventually, fake_rex, moment, now, scratch, simulate, view,
 };
 use crate::wm::{Event, Rearranged, Wm, Zoom};
 use hegel::generators as gs;
@@ -1542,6 +1542,9 @@ async fn zooming(name: &str, refusal: Option<&'static str>) -> (Rig, Zoomed) {
                 }
             }
             "session.focus_block" => focus(payload["block_id"].as_str().unwrap(), &mut zoomed),
+            "client.action" => {
+                return Answer::After(DEPLOY, Box::new(Answer::Ok(json!({}))));
+            }
             _ => return one_session(method, payload),
         }
         *revision += 1;
@@ -1657,6 +1660,41 @@ async fn a_zoom_that_rex_refuses_is_undone() {
     fills(&rig, &rexs, None).await;
 }
 
+/// Rex zooms it only once the action is over.
+#[test]
+fn a_pane_zoomed_by_hand_during_an_action_stays_so() {
+    simulate(0, async {
+        let (rig, rexs) = zooming("zoom-busy", None).await;
+        send(&Request::Show(TAB.into())).await.unwrap();
+        fills(&rig, &rexs, None).await;
+        let action = Request::Run(RunAction {
+            name: "deploy".into(),
+            host: None,
+        });
+        let action = tokio::spawn(async move { send(&action).await });
+        moment().await;
+
+        let started = now();
+        let class = Some(block_class(BLOCK));
+        rig.wm.zoom_by_hand(BLOCK, Zoom::In);
+        for _ in 0..3 {
+            moment().await;
+            // This has the daemon look at the windows.
+            send(&Request::Show(TAB.into())).await.unwrap();
+            assert_eq!(rig.wm.filling(&workspace(SESSION, TAB)), class);
+        }
+        assert!(now() < started + DEPLOY / 2, "the daemon was held up");
+        assert_eq!(*rexs.lock().unwrap(), None);
+
+        action.await.unwrap().unwrap();
+        fills(&rig, &rexs, Some(BLOCK)).await;
+        rig.daemon.abort();
+    });
+}
+
+/// How long the action of [`zooming`]'s Rex runs.
+const DEPLOY: Duration = Duration::from_secs(20);
+
 /// Who zooms or restores what.
 #[derive(Clone, Debug)]
 enum Zooming {
@@ -1684,9 +1722,7 @@ fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
         });
     }
 
-    let mut runtime = tokio::runtime::Builder::new_current_thread();
-    let runtime = runtime.enable_all().build().unwrap();
-    runtime.block_on(async {
+    simulate(tc.draw(gs::integers()), async {
         let (rig, rexs) = zooming("zoom-any", None).await;
         send(&Request::Show(TAB.into())).await.unwrap();
         fills(&rig, &rexs, None).await;
@@ -1699,6 +1735,8 @@ fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
                     block
                 }
                 Zooming::ByHand(block, zoom) => {
+                    // The key for it zooms the pane that has the focus.
+                    rig.wm.focus(Some(&block_class(block)));
                     rig.wm.zoom_by_hand(block, zoom);
                     (zoom == Zoom::In).then_some(block)
                 }

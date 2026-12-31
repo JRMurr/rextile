@@ -20,7 +20,7 @@ use crate::model::{
 use crate::testing::{
     Answer, FakeWm, PATIENCE, Speed, eventually, log, logged, moment, now, scratch, simulate,
 };
-use crate::wm::{Event, Wm};
+use crate::wm::{Event, Rearranged, Wm};
 use rextile_ipc::{MoveTab, Rename, Request, RunAction, Side, send};
 
 const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
@@ -1025,6 +1025,91 @@ fn no_command_during_an_action_holds_up_another() {
     }
 }
 
+/// It is where the user put it already, though Rex is yet to hear.
+#[test]
+fn a_pane_dropped_on_another_tab_during_an_action_stays_there() {
+    for (anchor, ends) in [(block(4), RIGHT), (block(99), LEFT)] {
+        simulate(0, async {
+            let (mut rig, rex) = start("busy-drop").await;
+            run_action(&mut rig, &rex, ACTION).await;
+            let started = now();
+            let right = workspace(SESSION, RIGHT);
+            hold(&rig, &block(1), Some(&right)).await;
+            rig.wm.tell(Event::Arranged(beside(block(1), anchor)));
+
+            for _ in 0..3 {
+                moment().await;
+                send(&Request::Ls).await.unwrap();
+                // Another client's change has the daemon look at the windows.
+                elsewhere("session.new_window", json!({"layout": shell()})).await;
+                assert_eq!(rig.wm.home(&block(1)), Some(right.clone()));
+            }
+            assert!(now() < started + ACTION / 2, "the daemon was held up");
+            assert_eq!(rex.model().windows[0].blocks(), [block(1), block(2)]);
+
+            over(&mut rig).await;
+            moment().await;
+            settled(&rig, &rex).await;
+            assert_eq!(rig.wm.home(&block(1)), Some(workspace(SESSION, ends)));
+            rig.daemon.abort();
+        });
+    }
+}
+
+/// Where only the windows tell what the user did.
+#[test]
+fn windows_swapped_during_an_action_are_swapped_in_rex_later() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-swap").await;
+        run_action(&mut rig, &rex, ACTION).await;
+        let started = now();
+        let laid_out = |before: usize, after: usize| {
+            Tree::Split(Box::new(Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                before: Tree::Leaf(block(before)),
+                after: Tree::Leaf(block(after)),
+            }))
+        };
+        let swap = |was, now| {
+            rig.wm.rearrange(Rearranged {
+                tab: workspace(SESSION, LEFT),
+                was,
+                now,
+            });
+        };
+
+        let arranged = rig.wm.arranged().len();
+        for _ in 0..3 {
+            swap(laid_out(1, 2), laid_out(2, 1));
+            moment().await;
+            send(&Request::Ls).await.unwrap();
+            swap(laid_out(2, 1), laid_out(1, 2));
+            moment().await;
+        }
+        swap(laid_out(1, 2), laid_out(2, 1));
+        send(&Request::Ls).await.unwrap();
+        assert!(now() < started + ACTION / 2, "the daemon was held up");
+        assert_eq!(rex.model().windows[0].blocks(), [block(1), block(2)]);
+
+        over(&mut rig).await;
+        eventually("Rex to swap them", || {
+            rex.model().windows[0].blocks() == [block(2), block(1)]
+        })
+        .await;
+        for _ in 0..5 {
+            moment().await;
+        }
+        assert_eq!(rex.model().windows[0].blocks(), [block(2), block(1)]);
+        assert_eq!(
+            rig.wm.arranged().len(),
+            arranged,
+            "they were laid out again"
+        );
+        rig.daemon.abort();
+    });
+}
+
 /// The second goes by what became of the first.
 #[test]
 fn a_pane_floated_twice_during_an_action_is_tiled_again() {
@@ -1413,7 +1498,9 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
                 true => Intent::Swap { block, other },
                 false => beside(block, other),
             }));
-            heard(rex, before).await;
+            if pace == Pace::Settling {
+                heard(rex, before).await;
+            }
         }
         "restart" => {
             tc.note("restart");
