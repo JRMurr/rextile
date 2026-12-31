@@ -27687,6 +27687,7 @@ let
             packageId = "tokio";
             features = [
               "io-util"
+              "macros"
               "net"
               "rt"
               "sync"
@@ -28077,11 +28078,17 @@ let
             ];
           }
           "rex-fake"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "test-util" ];
+          }
         ];
         features = {
           "testing" = [
             "dep:hegeltest"
             "dep:rex-fake"
+            "tokio/test-util"
           ];
         };
         resolvedDefaultFeatures = [ "testing" ];

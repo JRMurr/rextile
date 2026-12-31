@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::Daemon;
+use super::change::Then;
 use super::client_actions::Deed;
 use super::customs::Origin;
 use super::serve::answer;
@@ -210,8 +211,10 @@ impl Daemon {
         let Chosen { action, args, .. } = chosen;
         match Deed::of(&action, &args) {
             Ok(Some(deed)) => {
-                let done = self.do_deed(deed, LOCAL, Some(&pane)).await;
-                let _ = answer(&mut window, done.map(|()| Value::Null)).await;
+                let outcome = self.do_deed(deed, LOCAL, Some(&pane)).await;
+                if let Some((made, then)) = self.follow_up(outcome, Then::Answer(window)) {
+                    self.end(made, then).await;
+                }
             }
             Ok(None) => {
                 let running = self.starting(LOCAL, (&action, args), Origin::Key, Some(pane));

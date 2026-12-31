@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::Daemon;
 use super::arrange::request;
+use super::change::{After, Outcome, Reveal};
 use crate::model::{
     Area, Direction, Float, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, block_class,
     class_block, workspace,
@@ -15,6 +16,9 @@ use crate::wm::Placed;
 
 /// Where a block floats at first, in shares of its tab: x, y, width and height.
 const CENTER: [f64; 4] = [0.2, 0.2, 0.6, 0.6];
+
+/// The method that minimizes a layer and brings it back.
+const SET_STATE: &str = "session.set_layer_state";
 
 /// Where the user left a floating window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,11 +38,11 @@ pub(super) struct Floated {
     /// The addresses of each tab's floating windows, from back to front.
     stacked: BTreeMap<String, Vec<String>>,
     /// How to tile each block floated from here, as it was.
-    homes: BTreeMap<String, Intent>,
+    pub(super) homes: BTreeMap<String, Intent>,
     /// The layers minimized from here, the newest last.
-    minimized: Vec<String>,
+    pub(super) minimized: Vec<String>,
     /// The block to focus once its window is back from the shelf.
-    returning: Option<String>,
+    pub(super) returning: Option<String>,
 }
 
 impl Floated {
@@ -131,26 +135,24 @@ impl Daemon {
     pub(super) async fn toggle_float(
         &mut self,
         (session, block): (String, String),
-    ) -> Result<Value> {
+    ) -> Result<Outcome> {
         let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
         if tab.floats.iter().any(|float| float.block == block) {
             let back = self.floated.home(tab, &block)?;
             let (method, args) = request(&back, &session);
-            let moved = self.change(&session, method, args).await?;
-            self.floated.homes.remove(&block);
-            return Ok(moved);
+            let after = After::Tile(block);
+            return self.send_change(&session, method, args, after).await;
         }
 
         let home = tab.tree.as_ref().and_then(|tree| tree.home(&block));
         let args = json!({"session_id": session, "block_id": block, "bounds": CENTER});
-        let floated = self.change(&session, "session.float_block", args).await?;
-        self.floated.homes.extend(home.map(|home| (block, home)));
-        Ok(floated)
+        let after = After::Float(block, home);
+        self.send_change(&session, "session.float_block", args, after)
+            .await
     }
 
-    /// Minimize the floating layer that holds the focused window's block.
-    pub(super) async fn minimize(&mut self) -> Result<Value> {
-        let (session, block) = self.focused_block().await?;
+    /// Minimize the floating layer that holds a session's block.
+    pub(super) async fn minimize(&mut self, (session, block): (String, String)) -> Result<Outcome> {
         let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
         let float = tab.floats.iter().find(|float| float.block == block);
         let layer = float
@@ -159,27 +161,29 @@ impl Daemon {
             .clone();
 
         let args = json!({"session_id": session, "layer_id": layer, "state": "minimized"});
-        let done = self
-            .change(&session, "session.set_layer_state", args)
-            .await?;
-        self.floated.minimized.retain(|l| *l != layer);
-        self.floated.minimized.push(layer);
-        Ok(done)
+        let after = After::Minimize(layer);
+        self.send_change(&session, SET_STATE, args, after).await
     }
 
-    /// Bring back the layer minimized last in the focused tab, else in the last shown one. Those
-    /// minimized elsewhere come after, from front to back.
-    pub(super) async fn restore(&mut self) -> Result<Value> {
+    /// The tab to bring a minimized layer back in, and its session: the focused one, else the last
+    /// shown.
+    pub(super) async fn restored_tab(&self) -> Result<(String, String)> {
         let focused = self.focused_block().await.ok();
         let focused = focused.and_then(|(_, block)| self.sessions.holding(&block));
-        let tab = match focused {
-            Some((_, tab)) => tab,
+        let (session, tab) = match focused {
+            Some(held) => held,
             None => {
                 let last = self.sessions.last_shown(self.last.get())?;
-                self.sessions.at(&last).context("the tab is gone")?.1
+                self.sessions.at(&last).context("the tab is gone")?
             }
         };
+        Ok((session.id.clone(), workspace(&session.id, &tab.id)))
+    }
 
+    /// Bring back the layer minimized last in a tab. Those minimized elsewhere come after, from
+    /// front to back.
+    pub(super) async fn restore(&mut self, tab: &str) -> Result<Outcome> {
+        let (_, tab) = self.sessions.at(tab).context("the tab is gone")?;
         let hidden = || tab.minimized.iter().rev().map(|float| &float.layer);
         let mut newest = self.floated.minimized.iter().rev();
         let layer = newest
@@ -191,7 +195,8 @@ impl Daemon {
     }
 
     /// Bring back a minimized layer, and show its tab.
-    pub(super) async fn bring_back(&mut self, layer: &str) -> Result<Value> {
+    pub(super) async fn bring_back(&mut self, layer: &str) -> Result<Outcome> {
+        let was = self.on_screen().await?;
         let (session, tab) = self
             .sessions
             .minimized(layer)
@@ -200,18 +205,18 @@ impl Daemon {
         let mut blocks = floats.map(|float| &float.block);
         // One without a window gets a new one, which takes the focus by itself.
         let returning = blocks.find(|b| self.window_of(b).is_some()).cloned();
-        let (host, session) = (session.host.clone(), session.id.clone());
-        let home = workspace(&session, &tab.id);
+        let tab = workspace(&session.id, &tab.id);
+        let session = session.id.clone();
 
         let args = json!({
             "session_id": session, "layer_id": layer, "state": "normal", "focus": true,
         });
-        self.rex(&host)?
-            .call::<Value>("session.set_layer_state", args)
-            .await?;
-        self.floated.minimized.retain(|l| l != layer);
-        self.floated.returning = returning;
-        self.reveal(&host, &[&session], home).await
+        let after = After::BringBack {
+            layer: layer.into(),
+            returning,
+            reveal: Reveal { tab, was },
+        };
+        self.send_change(&session, SET_STATE, args, after).await
     }
 
     /// Tell Rex where the user left a floating window. Rex keeps layers inside the tab, so one

@@ -2,6 +2,7 @@
 //! changes in them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, ensure};
@@ -98,6 +99,7 @@ struct State {
 
 impl State {
     fn tell(&mut self, event: Event) {
+        super::log(|| format!("event {event:?}"));
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
     }
 
@@ -245,7 +247,10 @@ impl FakeWm {
     }
 
     /// The state, for a call through [`Wm`].
+    #[track_caller]
     fn called(&self) -> MutexGuard<'_, State> {
+        let caller = Location::caller();
+        super::log(|| format!("window manager call at {caller}"));
         let mut state = self.state();
         let due = state.interruption.take_if(|(calls, _)| *calls == 0);
         if let Some((calls, _)) = &mut state.interruption {
@@ -388,7 +393,13 @@ impl FakeWm {
     /// The user lays a tab out anew, and only a binding's event hints at it.
     pub fn rearrange(&self, rearranged: Rearranged) {
         let mut state = self.state();
-        state.rearranged.push(rearranged);
+        // Told once, as from the first to the last.
+        let mut told = state.rearranged.iter_mut();
+        match told.find(|earlier| earlier.tab == rearranged.tab) {
+            Some(earlier) => earlier.now = rearranged.now,
+            None => state.rearranged.push(rearranged),
+        }
+        state.rearranged.retain(|told| told.was != told.now);
         state.tell(Event::BindingRan);
     }
 

@@ -53,6 +53,13 @@ let
         '';
         postInstall = "mkdir -p $lib/share && cp -r lua-* $lib/share/";
       };
+      # For `rng_seed` in the daemon's simulated tests.
+      crates.tokio.test.build.extraRustcOpts = [
+        "--cfg"
+        "tokio_unstable"
+      ];
+      # For cargo, which can't tell tests apart.
+      dotCargoConfig = false;
       # Its random order gives exr another hash each build, and crates of two builds, as CI's cache
       # may hold, don't fit together.
       crates.multiversion-macros.preConfigure = ''

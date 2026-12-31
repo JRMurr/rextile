@@ -1,7 +1,7 @@
 //! The daemon against a Rex that changes its session when asked, and that Rex against the real
 //! one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,9 +17,11 @@ use super::rig::{Clock, Rig, SESSION, SPAWN_TIMEOUT, one_session};
 use crate::model::{
     Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, class_block, workspace,
 };
-use crate::testing::{Answer, FakeWm, PATIENCE, Speed, eventually, moment, scratch};
-use crate::wm::{Event, Wm};
-use rextile_ipc::{MoveTab, Rename, Request, Side, send};
+use crate::testing::{
+    Answer, FakeWm, PATIENCE, Speed, eventually, log, logged, moment, now, scratch, simulate,
+};
+use crate::wm::{Event, Rearranged, Wm};
+use rextile_ipc::{MoveTab, Rename, Request, RunAction, Side, send};
 
 const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
 const RIGHT: &str = "window:00000000-0000-0000-0000-00000000000b";
@@ -71,6 +73,14 @@ struct Held {
     /// The blocks Rex was asked to focus.
     focused: Vec<String>,
     line: Line,
+    /// How long it takes over its next answers, over and over.
+    delays: VecDeque<Duration>,
+    /// How long the next action runs.
+    action: Option<Duration>,
+    /// What that queues.
+    queues: Vec<Value>,
+    /// The method it refuses.
+    refuses: Option<&'static str>,
 }
 
 /// The connection to Rex.
@@ -106,12 +116,32 @@ impl Rex {
         let _ = self.0.lock().unwrap().model.call(method, &args);
     }
 
+    fn answer_late(&self, method: &str, payload: &Value) -> Answer {
+        log(|| format!("Rex is asked {method} {payload}"));
+        if method == "client.action" {
+            let held = &mut *self.0.lock().unwrap();
+            let time = held.action.take().unwrap_or_default();
+            let done = json!({"client_actions": std::mem::take(&mut held.queues)});
+            return Answer::After(time, Box::new(Answer::Ok(done)));
+        }
+        let answer = self.answer(method, payload);
+        let delays = &mut self.0.lock().unwrap().delays;
+        delays.rotate_left(delays.len().min(1));
+        match delays.back() {
+            Some(&delay) => Answer::After(delay, Box::new(answer)),
+            None => answer,
+        }
+    }
+
     fn answer(&self, method: &str, payload: &Value) -> Answer {
         let held = &mut *self.0.lock().unwrap();
         let (model, asked, line) = (&mut held.model, &mut held.asked, &mut held.line);
         if method == FOCUS {
             let block = payload["block_id"].as_str().unwrap();
             held.focused.push(block.into());
+        }
+        if held.refuses == Some(method) {
+            return Answer::Refuse("not_found");
         }
         if *line == Line::Dropping {
             *line = Line::Up;
@@ -165,10 +195,17 @@ async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
         asked: 0,
         focused: Vec::new(),
         line: Line::Up,
+        delays: VecDeque::new(),
+        action: None,
+        queues: Vec::new(),
+        refuses: None,
     })));
     let asked = rex.clone();
     let clock = Clock::stop();
-    let mut rig = Rig::start(name, move |method, payload| asked.answer(method, payload)).await;
+    let mut rig = Rig::start(name, move |method, payload| {
+        asked.answer_late(method, payload)
+    })
+    .await;
     rig.clock = Some(clock);
     show_all(&rig, &rex).await;
     (rig, rex)
@@ -335,9 +372,9 @@ async fn settled(rig: &Rig, rex: &Rex) {
 }
 
 async fn heard(rex: &Rex, before: usize) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = now() + PATIENCE;
     while rex.asked() == before {
-        assert!(Instant::now() < deadline, "Rex wasn't asked");
+        assert!(now() < deadline, "Rex wasn't asked");
         moment().await;
     }
 }
@@ -771,6 +808,378 @@ async fn a_split_made_elsewhere_takes_the_focus_only_if_rex_gives_it() {
     assert_eq!(rig.wm.focused_class(), Some(block_class(new)));
 }
 
+/// The new pane has the focus, also in Rex, whatever focus calls Rex has yet to answer.
+#[test]
+fn a_split_right_after_focus_changes_has_the_focus() {
+    const SLOW: Duration = Duration::from_millis(50);
+    for quick in [&[2][..], &[2, 1], &[2, 1, 2]] {
+        simulate(0, async {
+            let (rig, rex) = start("split-unanswered").await;
+            rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+            rig.wm.focus(Some(&block_class(&block(1))));
+            settled(&rig, &rex).await;
+            rex.told();
+
+            rex.0.lock().unwrap().delays = [SLOW].into();
+            for &n in quick {
+                rig.wm.focus(Some(&block_class(&block(n))));
+                moment().await;
+            }
+            assert_eq!(rex.told(), [block(2)], "Rex has answered already");
+            send(&Request::Split(Side::Down)).await.unwrap();
+            settled(&rig, &rex).await;
+
+            let model = rex.model();
+            let new = model.focused(LEFT).unwrap().to_string();
+            assert!(
+                ![block(1), block(2)].contains(&new),
+                "{quick:?}: Rex is on {new}"
+            );
+            assert_eq!(rig.wm.focused_class(), Some(block_class(&new)), "{quick:?}");
+            rig.daemon.abort();
+        });
+    }
+}
+
+const ACTION: Duration = Duration::from_secs(20);
+
+/// Run an action that takes so long, and return once Rex is at it: until it is over, Rex starts no split.
+async fn run_action(rig: &mut Rig, rex: &Rex, time: Duration) {
+    rex.0.lock().unwrap().action = Some(time);
+    let action = Request::Run(RunAction {
+        name: "deploy".into(),
+        host: None,
+    });
+    rig.running.spawn(async move { send(&action).await });
+    eventually("the action to run", || {
+        rex.0.lock().unwrap().action.is_none()
+    })
+    .await;
+}
+
+/// A split while an action runs, and what the user does before it is over: the block to have the
+/// focus in the end, or `None` for the new one.
+async fn split_during_an_action(then: impl AsyncFnOnce(&Rig, &Rex) -> Option<String>) {
+    let (mut rig, rex) = start("split-busy").await;
+    rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+    rig.wm.focus(Some(&block_class(&block(2))));
+    settled(&rig, &rex).await;
+    run_action(&mut rig, &rex, ACTION).await;
+    let before = ids(&rex.model());
+    let started = now();
+    rig.running
+        .spawn(async { send(&Request::Split(Side::Down)).await });
+    moment().await;
+
+    let focus = then(&rig, &rex).await;
+    assert!(now() < started + ACTION / 2, "the daemon was held up");
+    assert_eq!(ids(&rex.model()), before, "Rex has split already");
+
+    while let Some(done) = rig.running.join_next().await {
+        done.unwrap().unwrap();
+    }
+    settled(&rig, &rex).await;
+    let after = ids(&rex.model());
+    let mut new = after.difference(&before);
+    let focus = focus.as_ref().or(new.next()).expect("a new pane");
+    assert_eq!(rig.wm.focused_class(), Some(block_class(focus)));
+    rig.daemon.abort();
+}
+
+#[test]
+fn a_split_during_an_action_holds_up_nothing() {
+    simulate(0, async {
+        split_during_an_action(async |_, _| {
+            send(&Request::Ls).await.unwrap();
+            None
+        })
+        .await;
+    });
+}
+
+/// The daemon may hear of the split first.
+#[test]
+fn a_split_at_once_after_a_focus_change_has_the_focus() {
+    for seed in 0..16 {
+        simulate(seed, async {
+            let (rig, rex) = start("split-at-once").await;
+            rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+            rig.wm.focus(Some(&block_class(&block(1))));
+            settled(&rig, &rex).await;
+            let before = ids(&rex.model());
+
+            rig.wm.focus(Some(&block_class(&block(2))));
+            send(&Request::Split(Side::Down)).await.unwrap();
+            settled(&rig, &rex).await;
+
+            let after = ids(&rex.model());
+            let new = after.difference(&before).next().expect("a new pane");
+            let focused = rig.wm.focused_class();
+            assert_eq!(focused, Some(block_class(new)), "seed {seed}");
+            rig.daemon.abort();
+        });
+    }
+}
+
+/// It waits for its split to be made, as the next in its queue may count on it, but the daemon
+/// doesn't.
+#[test]
+fn a_split_that_an_action_queued_holds_up_nothing() {
+    simulate(0, async {
+        let (mut rig, rex) = start("split-queued").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        let before = ids(&rex.model()).len();
+        // Rex runs the second once it answered the first.
+        let queued = ["pane.split.down", "pane.split.left"].map(|action| json!({"action": action}));
+        rex.0.lock().unwrap().queues = queued.into();
+        run_action(&mut rig, &rex, Duration::from_millis(100)).await;
+        run_action(&mut rig, &rex, ACTION).await;
+
+        let started = now();
+        moment().await;
+        send(&Request::Ls).await.unwrap();
+        assert!(now() < started + ACTION / 2, "the daemon was held up");
+        assert_eq!(ids(&rex.model()).len(), before, "Rex has split already");
+
+        while let Some(done) = rig.running.join_next().await {
+            done.unwrap().unwrap();
+        }
+        settled(&rig, &rex).await;
+        assert_eq!(ids(&rex.model()).len(), before + 2);
+        rig.daemon.abort();
+    });
+}
+
+#[test]
+fn a_tab_shown_after_a_split_was_asked_for_stays() {
+    simulate(0, async {
+        split_during_an_action(async |rig, _| {
+            send(&Request::Show(RIGHT.into())).await.unwrap();
+            let on = rig.wm.focused_class();
+            on.as_deref().and_then(class_block)
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_pane_focused_after_a_split_was_asked_for_keeps_the_focus() {
+    simulate(0, async {
+        split_during_an_action(async |rig, _| {
+            rig.wm.focus(Some(&block_class(&block(1))));
+            send(&Request::Ls).await.unwrap();
+            Some(block(1))
+        })
+        .await;
+    });
+}
+
+/// Each that Rex makes only once the action is over, and what it takes in the end.
+#[test]
+fn no_command_during_an_action_holds_up_another() {
+    let to_front = Request::MoveTab(MoveTab {
+        tab: RIGHT.into(),
+        before: Some(LEFT.into()),
+        to: None,
+    });
+    let cases = [
+        ("close", Request::Close, 2),
+        ("end", Request::CloseTab(LEFT.into()), 2),
+        ("reorder", to_front, 2),
+        ("new", Request::NewTab(SESSION.into()), 2),
+        ("float", Request::Float, 2),
+        ("minimize", Request::Minimize, 5),
+        ("restore", Request::Restore, 2),
+        ("undo", Request::UndoClose, 2),
+    ];
+    for (name, request, on) in cases {
+        simulate(0, async {
+            let (mut rig, rex) = start_with("busy", with_floats()).await;
+            rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+            if name == "undo" {
+                rig.wm.focus(Some(&block_class(&block(6))));
+                send(&Request::Close).await.unwrap();
+            }
+            rig.wm.focus(Some(&block_class(&block(on))));
+            settled(&rig, &rex).await;
+            run_action(&mut rig, &rex, ACTION).await;
+            let before = format!("{:?}", rex.model().windows);
+
+            let started = now();
+            rig.running.spawn(async move { send(&request).await });
+            moment().await;
+            send(&Request::Ls).await.unwrap();
+            assert!(now() < started + ACTION / 2, "{name} held up the daemon");
+            assert_eq!(format!("{:?}", rex.model().windows), before, "{name}");
+
+            while let Some(done) = rig.running.join_next().await {
+                done.unwrap().unwrap();
+            }
+            settled(&rig, &rex).await;
+            assert_ne!(format!("{:?}", rex.model().windows), before, "{name}");
+            looked_at(&rig.wm, &rex.model());
+            rig.daemon.abort();
+        });
+    }
+}
+
+/// It is where the user put it already, though Rex is yet to hear.
+#[test]
+fn a_pane_dropped_on_another_tab_during_an_action_stays_there() {
+    for (anchor, ends) in [(block(4), RIGHT), (block(99), LEFT)] {
+        simulate(0, async {
+            let (mut rig, rex) = start("busy-drop").await;
+            run_action(&mut rig, &rex, ACTION).await;
+            let started = now();
+            let right = workspace(SESSION, RIGHT);
+            hold(&rig, &block(1), Some(&right)).await;
+            rig.wm.tell(Event::Arranged(beside(block(1), anchor)));
+
+            for _ in 0..3 {
+                moment().await;
+                send(&Request::Ls).await.unwrap();
+                // Another client's change has the daemon look at the windows.
+                elsewhere("session.new_window", json!({"layout": shell()})).await;
+                assert_eq!(rig.wm.home(&block(1)), Some(right.clone()));
+            }
+            assert!(now() < started + ACTION / 2, "the daemon was held up");
+            assert_eq!(rex.model().windows[0].blocks(), [block(1), block(2)]);
+
+            over(&mut rig).await;
+            moment().await;
+            settled(&rig, &rex).await;
+            assert_eq!(rig.wm.home(&block(1)), Some(workspace(SESSION, ends)));
+            rig.daemon.abort();
+        });
+    }
+}
+
+/// Where only the windows tell what the user did.
+#[test]
+fn windows_swapped_during_an_action_are_swapped_in_rex_later() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-swap").await;
+        run_action(&mut rig, &rex, ACTION).await;
+        let started = now();
+        let laid_out = |before: usize, after: usize| {
+            Tree::Split(Box::new(Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                before: Tree::Leaf(block(before)),
+                after: Tree::Leaf(block(after)),
+            }))
+        };
+        let swap = |was, now| {
+            rig.wm.rearrange(Rearranged {
+                tab: workspace(SESSION, LEFT),
+                was,
+                now,
+            });
+        };
+
+        let arranged = rig.wm.arranged().len();
+        for _ in 0..3 {
+            swap(laid_out(1, 2), laid_out(2, 1));
+            moment().await;
+            send(&Request::Ls).await.unwrap();
+            swap(laid_out(2, 1), laid_out(1, 2));
+            moment().await;
+        }
+        swap(laid_out(1, 2), laid_out(2, 1));
+        send(&Request::Ls).await.unwrap();
+        assert!(now() < started + ACTION / 2, "the daemon was held up");
+        assert_eq!(rex.model().windows[0].blocks(), [block(1), block(2)]);
+
+        over(&mut rig).await;
+        eventually("Rex to swap them", || {
+            rex.model().windows[0].blocks() == [block(2), block(1)]
+        })
+        .await;
+        for _ in 0..5 {
+            moment().await;
+        }
+        assert_eq!(rex.model().windows[0].blocks(), [block(2), block(1)]);
+        assert_eq!(
+            rig.wm.arranged().len(),
+            arranged,
+            "they were laid out again"
+        );
+        rig.daemon.abort();
+    });
+}
+
+/// The second goes by what became of the first.
+#[test]
+fn a_pane_floated_twice_during_an_action_is_tiled_again() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-twice").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        run_action(&mut rig, &rex, ACTION).await;
+
+        for _ in 0..2 {
+            rig.running.spawn(async { send(&Request::Float).await });
+            moment().await;
+        }
+        while let Some(done) = rig.running.join_next().await {
+            done.unwrap().unwrap();
+        }
+        settled(&rig, &rex).await;
+        let left = &rex.model().windows[0];
+        assert_eq!(left.tiled.as_ref().unwrap().blocks(), [block(1), block(2)]);
+        rig.daemon.abort();
+    });
+}
+
+/// The user moved on while Rex took its time.
+#[test]
+fn a_late_new_tab_leaves_the_user_on_the_tab_shown_since() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-new").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        run_action(&mut rig, &rex, ACTION).await;
+        rig.running
+            .spawn(async { send(&Request::NewTab(SESSION.into())).await });
+        moment().await;
+        send(&Request::Show(RIGHT.into())).await.unwrap();
+
+        while let Some(done) = rig.running.join_next().await {
+            done.unwrap().unwrap();
+        }
+        settled(&rig, &rex).await;
+        assert_eq!(rex.model().windows.len(), 3);
+        assert_eq!(rig.wm.shown(), Some(workspace(SESSION, RIGHT)));
+        rig.daemon.abort();
+    });
+}
+
+/// Rex is to hear of the last focus change still.
+#[test]
+fn a_refused_split_leaves_the_focus_with_the_user() {
+    simulate(0, async {
+        let (mut rig, rex) = start("split-refused").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(1))));
+        settled(&rig, &rex).await;
+        run_action(&mut rig, &rex, ACTION).await;
+        for n in [2, 1] {
+            rig.wm.focus(Some(&block_class(&block(n))));
+            moment().await;
+        }
+        rex.0.lock().unwrap().refuses = Some("session.new_split");
+
+        send(&Request::Split(Side::Down)).await.unwrap_err();
+        settled(&rig, &rex).await;
+        assert_eq!(rig.wm.focused_class(), Some(block_class(&block(1))));
+        rig.daemon.abort();
+    });
+}
+
 /// The last word before the tab was hidden waits for an answer still.
 #[tokio::test]
 async fn a_tab_hidden_before_rex_heard_of_the_focus_comes_back_on_it() {
@@ -960,7 +1369,7 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
 }
 
 /// Often enough each.
-const STEPS: [&str; 24] = [
+const STEPS: [&str; 25] = [
     "focus",
     "focus",
     "elsewhere",
@@ -976,6 +1385,7 @@ const STEPS: [&str; 24] = [
     "quit",
     "quit",
     "wait",
+    "action",
     "away",
     "meanwhile",
     "meanwhile",
@@ -1088,11 +1498,14 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
                 true => Intent::Swap { block, other },
                 false => beside(block, other),
             }));
-            heard(rex, before).await;
+            if pace == Pace::Settling {
+                heard(rex, before).await;
+            }
         }
         "restart" => {
             tc.note("restart");
             // What it hasn't heard by then is lost.
+            over(rig).await;
             settled(rig, rex).await;
             // A new daemon opens no tab that it was never shown, which an undo could bring back.
             rex.0.lock().unwrap().model.expire_closes();
@@ -1136,6 +1549,11 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
                 .pass(time)
                 .await;
         }
+        "action" => {
+            let time = Duration::from_millis(tc.draw(gs::integers().max_value(LONGEST_ACTION)));
+            tc.note(&format!("an action runs for {time:?}"));
+            run_action(rig, rex, time).await;
+        }
         "away" => {
             let (method, args) = draw_request(tc, &model);
             tc.note(&format!("Rex is away, and meanwhile {method} {args}"));
@@ -1162,6 +1580,7 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             // What it does isn't all of the command's doing.
             command(tc, rig, rex, Pace::Overlapping).await;
             if pace == Pace::Settling {
+                over(rig).await;
                 settled(rig, rex).await;
                 rig.wm.let_be();
             }
@@ -1176,7 +1595,7 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
 }
 
 /// The user runs a command, on the pane that has the focus where it takes one.
-async fn command(tc: &hegel::TestCase, rig: &Rig, rex: &Rex, pace: Pace) {
+async fn command(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
     let model = rex.model();
     let tabs: Vec<String> = model.windows.iter().map(|w| w.id.clone()).collect();
     let shown: Vec<String> = tabs
@@ -1233,6 +1652,11 @@ async fn command(tc: &hegel::TestCase, rig: &Rig, rex: &Rex, pace: Pace) {
         rig.wm.hide(&tab).await.unwrap();
     }
     let was = rig.wm.shown();
+    // The user goes on before it is done.
+    if pace == Pace::Overlapping && tc.draw(gs::booleans()) {
+        rig.running.spawn(async move { send(&request).await });
+        return;
+    }
     let done = send(&request).await;
     if pace == Pace::Overlapping {
         return;
@@ -1313,17 +1737,47 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
     follow(&tc);
 }
 
+/// What happens in the cases of `seed`, whether the windows follow Rex in them or not.
+fn run(seed: u64) -> Vec<String> {
+    let settings = hegel::Settings::new()
+        .seed(Some(seed))
+        .test_cases(5)
+        .phases([hegel::Phase::Generate])
+        .database(hegel::Database::Disabled)
+        .verbosity(hegel::Verbosity::Quiet);
+    let cases = hegel::Hegel::new(|tc| follow(&tc)).settings(settings);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases.run()));
+    logged()
+}
+
+/// Else a failure of the tests above can't be looked into.
+#[test]
+fn a_seed_gives_the_same_run_each_time() {
+    for seed in 0..4 {
+        let first = run(seed);
+        assert!(first.len() > 100, "hardly anything happened: {first:?}");
+        let again = run(seed);
+        // The first line that differs says more than all of them.
+        for (n, (was, is)) in first.iter().zip(&again).enumerate() {
+            assert_eq!(was, is, "seed {seed}, line {n}");
+        }
+        assert_eq!(first.len(), again.len(), "seed {seed}");
+    }
+}
+
 const MOST_STEPS: usize = 20;
 /// More than the daemon makes of the window manager for most commands.
 const MOST_CALLS: usize = 15;
 
+/// How many milliseconds Rex may take over an answer.
+const DELAYS: [u64; 5] = [0, 0, 5, 20, 400];
+const MOST_DELAYS: usize = 8;
+/// In milliseconds.
+const LONGEST_ACTION: u64 = 3000;
+
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 fn follow(tc: &hegel::TestCase) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
+    simulate(tc.draw(gs::integers()), async {
         let first = match tc.draw(gs::booleans()) {
             true => with_floats(),
             false => two_tabs(),
@@ -1332,6 +1786,9 @@ fn follow(tc: &hegel::TestCase) {
         let (mut rig, rex) = start_with("anything", first).await;
         rig.wm
             .set_speed(tc.draw(gs::sampled_from(vec![Speed::Prompt, Speed::Held])));
+        let delay = gs::sampled_from(DELAYS.map(Duration::from_millis).to_vec());
+        let delays = tc.draw(gs::vecs(delay).max_size(MOST_DELAYS));
+        rex.0.lock().unwrap().delays = delays.into();
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(MOST_STEPS)) {
             step(tc, &mut rig, &rex, pace).await;
             if pace == Pace::Settling {
@@ -1339,9 +1796,15 @@ fn follow(tc: &hegel::TestCase) {
                 looked_at(&rig.wm, &rex.model());
             }
         }
+        over(&mut rig).await;
         settled(&rig, &rex).await;
         rig.daemon.abort();
     });
+}
+
+/// Wait until all that runs is over, however it went.
+async fn over(rig: &mut Rig) {
+    while rig.running.join_next().await.is_some() {}
 }
 
 /// The IDs of tabs and blocks.

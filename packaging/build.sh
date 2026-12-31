@@ -6,6 +6,9 @@ cd "$(dirname "$0")"
 packages=(rextile rextile-term rextile-mount)
 target=${CARGO_DIST_TARGET:?dist sets it}
 
+# Without what .cargo/config.toml sets for the tests.
+export RUSTFLAGS=
+
 cargo build --release --locked --target "$target" "${packages[@]/#/--package=}"
 for package in "${packages[@]}"; do
     install -m755 "../target/$target/release/$package" .

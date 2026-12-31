@@ -3,15 +3,18 @@
 pub mod model;
 
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -26,6 +29,37 @@ const STREAM_WELCOME: u8 = 0x81;
 const STREAM_WELCOME_REST: usize = 31;
 /// Close code of a stream whose block closed.
 const BLOCK_CLOSED: u16 = 4000;
+/// The methods that Rex runs one at a time on each connection, as its guide lists them.
+const ORDERED: [&str; 28] = [
+    "block.close",
+    "block.event",
+    "client.action",
+    "client.key",
+    "client.undo_close",
+    "focus_history.reverse",
+    "session.close_layer",
+    "session.close_window",
+    "session.detach_block",
+    "session.disown_block",
+    "session.float_block",
+    "session.focus_block",
+    "session.focus_direction",
+    "session.focus_next_pane",
+    "session.focus_next_window",
+    "session.focus_previous_pane",
+    "session.focus_previous_window",
+    "session.focus_window",
+    "session.move_block",
+    "session.move_window",
+    "session.new_layer",
+    "session.new_split",
+    "session.new_window",
+    "session.own_block",
+    "session.set_layer_state",
+    "session.swap_blocks",
+    "session.transfer_window",
+    "session.zoom_block",
+];
 /// How long a test waits for something it expects.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -50,6 +84,9 @@ pub enum Answer {
     Late(Value, Value, Vec<Value>),
     /// The connection drops instead.
     HangUp,
+    /// This, once so much time has passed. Meanwhile, what Rex runs in order waits behind another
+    /// such request, and all that comes behind any other.
+    After(Duration, Box<Answer>),
 }
 
 type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
@@ -136,49 +173,100 @@ async fn connection(
         return;
     }
 
-    let mut silent = VecDeque::new();
-    while let Some(Ok(message)) = websocket.next().await {
-        let Message::Text(text) = message else {
-            continue;
-        };
-        let Ok(request) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
+    let (sink, mut requests) = websocket.split();
+    let line = Line {
+        handler,
+        sink: Mutex::new(sink),
+        silent: Mutex::new(VecDeque::new()),
+    };
+    let (order, mut ordered) = mpsc::unbounded_channel::<Value>();
+    let read = async {
+        while let Some(Ok(message)) = requests.next().await {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if ORDERED.contains(&request["method"].as_str().unwrap_or("")) {
+                let _ = order.send(request);
+                continue;
+            }
+            if line.answer(&request).await.is_break() {
+                return;
+            }
+        }
+    };
+    let run = async {
+        while let Some(request) = ordered.recv().await {
+            if line.answer(&request).await.is_break() {
+                return;
+            }
+        }
+    };
+    // Once either is over, so is the connection.
+    tokio::select! {
+        () = read => {}
+        () = run => {}
+    }
+}
+
+/// A connection for requests.
+struct Line {
+    handler: Arc<Handler>,
+    sink: Mutex<SplitSink<WebSocketStream<UnixStream>, Message>>,
+    /// The requests left without a response, the oldest first.
+    silent: Mutex<VecDeque<Value>>,
+}
+
+impl Line {
+    /// Answer a request. Breaks once the connection is to end.
+    async fn answer(&self, request: &Value) -> ControlFlow<()> {
         let id = &request["id"];
         let envelope = |event| json!({"type": "event", "payload": event});
         let mut late = None;
         let mut events = Vec::new();
-        let response = match handler(
+        let mut answer = (self.handler)(
             request["method"].as_str().unwrap_or(""),
             &request["payload"],
-        ) {
+        );
+        while let Answer::After(time, then) = answer {
+            tokio::time::sleep(time).await;
+            answer = *then;
+        }
+        let response = match answer {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
             Answer::Then(payload, then) => {
                 events = then.into_iter().map(envelope).collect();
                 json!({"type": "response", "id": id, "payload": payload})
             }
             Answer::Silence => {
-                silent.push_back(id.clone());
-                continue;
+                self.silent.lock().await.push_back(id.clone());
+                return ControlFlow::Continue(());
             }
             Answer::Late(first, payload, then) => {
-                let oldest = silent.pop_front().expect("a request left in silence");
+                let oldest = self.silent.lock().await.pop_front();
+                let oldest = oldest.expect("a request left in silence");
                 late = Some(json!({"type": "response", "id": oldest, "payload": first}));
                 events = then.into_iter().map(envelope).collect();
                 json!({"type": "response", "id": id, "payload": payload})
             }
-            Answer::HangUp => return,
+            Answer::HangUp => return ControlFlow::Break(()),
+            Answer::After(..) => unreachable!("waited for above"),
             Answer::Refuse(code) => {
                 let error = json!({"code": code, "message": "refused by the test"});
                 json!({"type": "response", "id": id, "error": error})
             }
         };
+
+        let mut sink = self.sink.lock().await;
         for message in late.into_iter().chain([response]).chain(events) {
             let message = Message::text(message.to_string());
-            if websocket.send(message).await.is_err() {
-                return;
+            if sink.send(message).await.is_err() {
+                return ControlFlow::Break(());
             }
         }
+        ControlFlow::Continue(())
     }
 }
 

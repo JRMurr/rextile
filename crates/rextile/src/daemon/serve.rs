@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
+use super::change::{After, Outcome, Reveal, Then, Toggle};
 use super::operate;
 use crate::actions;
 use crate::listing::SessionEntry;
@@ -172,13 +173,49 @@ impl Daemon {
                 });
                 return Ok(());
             }
-            Ok(request) => self.handle(request).await,
+            Ok(request) => {
+                let outcome = self.handle(request).await;
+                let Some((made, then)) = self.follow_up(outcome, Then::Answer(write)) else {
+                    return Ok(());
+                };
+                self.end(made, then).await;
+                return Ok(());
+            }
             Err(err) => Err(anyhow!("bad request: {err}")),
         };
         answer(&mut write, reply).await
     }
 
-    pub(super) async fn handle(&mut self, request: Request) -> Result<Value> {
+    pub(super) async fn handle(&mut self, request: Request) -> Result<Outcome> {
+        let done = match request {
+            Request::Show(layer) if self.sessions.minimized(&layer).is_some() => {
+                return self.bring_back(&layer).await;
+            }
+            Request::NewTab(target) => return self.new_tab(&target).await,
+            Request::CloseTab(tab) => return self.close_tab(&tab).await,
+            Request::MoveTab(moving) => return self.move_tab(moving).await,
+            Request::Split(side) => return self.split(self.focused_block().await?, side).await,
+            Request::Close => return self.close(self.focused_block().await?).await,
+            Request::UndoClose => return self.undo_close().await,
+            Request::Float | Request::Zoom | Request::Minimize => {
+                let (session, block) = self.focused_block().await?;
+                let toggle = match request {
+                    Request::Float => Toggle::Float(block),
+                    Request::Zoom => Toggle::Zoom(block),
+                    _ => Toggle::Minimize(block),
+                };
+                return self.toggle(session, toggle).await;
+            }
+            Request::Restore => {
+                let (session, tab) = self.restored_tab().await?;
+                return self.toggle(session, Toggle::Restore(tab)).await;
+            }
+            request => self.handle_now(request).await,
+        };
+        done.map(Outcome::Done)
+    }
+
+    async fn handle_now(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::Ls => {
                 self.look().await?;
@@ -187,28 +224,15 @@ impl Daemon {
             Request::Subscribe | Request::Events | Request::Operations(_) => {
                 unreachable!("serve streams these")
             }
-            Request::Show(layer) if self.sessions.minimized(&layer).is_some() => {
-                self.bring_back(&layer).await
-            }
             Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
             Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
             Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,
             Request::New(new) => self.create(new).await,
-            Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
-            Request::CloseTab(tab) => self.close_tab(&tab).await,
-            Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
-            Request::Split(side) => self.split(self.focused_block().await?, side).await,
             Request::Back => self.back().await,
             Request::Native => Ok(json!(self.native().await?)),
             Request::Send(send) => self.send(send).await,
-            Request::Close => self.close(self.focused_block().await?).await,
-            Request::UndoClose => self.undo_close().await,
-            Request::Float => self.toggle_float(self.focused_block().await?).await,
-            Request::Zoom => self.toggle_zoom(self.focused_block().await?).await,
-            Request::Minimize => self.minimize().await,
-            Request::Restore => self.restore().await,
             Request::CopyMode(operation) => self.operate(operation).await,
             Request::Resized => {
                 unless_lost(self.rearranged().await)?;
@@ -223,6 +247,16 @@ impl Daemon {
             | Request::Actions => {
                 unreachable!("serve does these apart")
             }
+            Request::NewTab(_)
+            | Request::CloseTab(_)
+            | Request::MoveTab(_)
+            | Request::Split(_)
+            | Request::Close
+            | Request::UndoClose
+            | Request::Float
+            | Request::Zoom
+            | Request::Minimize
+            | Request::Restore => unreachable!("handle does these"),
             Request::Picker => Ok(json!(self.picker)),
             Request::Forwards => Ok(json!(self.listed_forwards())),
             Request::AddHost(host) => {
@@ -292,22 +326,9 @@ impl Daemon {
 
     /// Read a changed session and bring the windows in line, now: Rex's event for the change
     /// names the revision read here, so it's skipped.
-    async fn take_in(&mut self, host: &str, session: &str) -> Result<()> {
+    pub(super) async fn take_in(&mut self, host: &str, session: &str) -> Result<()> {
         self.refresh(host, session).await?;
         self.sync().await
-    }
-
-    /// Take in changed sessions, and show a tab of one before its windows open.
-    pub(super) async fn reveal(
-        &mut self,
-        host: &str,
-        changed: &[&str],
-        tab: String,
-    ) -> Result<Value> {
-        for session in changed {
-            self.refresh(host, session).await?;
-        }
-        self.apply(tab, Visibility::Shown).await
     }
 
     /// Create a session with one shell on its host, and show it.
@@ -341,28 +362,18 @@ impl Daemon {
             .context("session.create returned no window")?;
 
         let tab = workspace(&created.session_id, &window);
-        self.reveal(&host, &[&created.session_id], tab).await
+        self.refresh(&host, &created.session_id).await?;
+        self.show(tab).await
     }
 
     /// Open a tab with one shell in a session, on the host its blocks run on, and show it.
-    async fn new_tab(&mut self, target: &str) -> Result<Value> {
+    async fn new_tab(&mut self, target: &str) -> Result<Outcome> {
         let session = self.session_of(target)?;
         let host = self.sessions[&session].runs_on();
-        let layout = shell(host);
-        let created: NewWindow = self
-            .rex_for(&session)?
-            .call(
-                "session.new_window",
-                json!({"session_id": session, "layout": layout}),
-            )
-            .await?;
-        let window = created
-            .window_id
-            .context("session.new_window returned no window")?;
-
-        let host = self.host_of(&session);
-        let tab = workspace(&session, &window);
-        self.reveal(&host, &[&session], tab).await
+        let args = json!({"session_id": session, "layout": shell(host)});
+        let after = After::NewTab(self.on_screen().await?);
+        self.send_change(&session, "session.new_window", args, after)
+            .await
     }
 
     /// Destroy a session; its windows close when Rex reports it gone.
@@ -375,49 +386,50 @@ impl Daemon {
     }
 
     /// Close a tab and its blocks, ending their programs.
-    async fn close_tab(&mut self, tab: &str) -> Result<Value> {
+    async fn close_tab(&mut self, tab: &str) -> Result<Outcome> {
         let session = self.session_with(tab)?;
         let args = json!({"session_id": session, "window_id": tab});
-        self.change(&session, "session.close_window", args).await
+        self.send_change(&session, "session.close_window", args, After::Nothing)
+            .await
     }
 
     /// Move a tab within its session, or to another on the same server, showing it there.
-    async fn move_tab(&mut self, MoveTab { tab, before, to }: MoveTab) -> Result<Value> {
+    async fn move_tab(&mut self, MoveTab { tab, before, to }: MoveTab) -> Result<Outcome> {
         let session = self.session_with(&tab)?;
         let Some(to) = to else {
             let args = json!({"session_id": session, "window_id": tab, "before_window_id": before});
-            return self.change(&session, "session.move_window", args).await;
+            return self
+                .send_change(&session, "session.move_window", args, After::Nothing)
+                .await;
         };
 
-        let host = self.host_of(&session);
         let to = self.session_of(&to)?;
         anyhow::ensure!(
-            self.host_of(&to) == host,
+            self.host_of(&to) == self.host_of(&session),
             "{to} is on another server than {tab}"
         );
-        let focused = self.focused_block().await.ok().map(|(_, block)| block);
-        let moved: Value = self
-            .rex(&host)?
-            .call(
-                "session.transfer_window",
-                json!({
-                    "session_id": session,
-                    "window_id": tab,
-                    "to_session_id": to,
-                    "before_window_id": before,
-                    "focus": true,
-                }),
-            )
-            .await?;
-        let home = workspace(&to, &tab);
-        self.reveal(&host, &[&session, &to], home.clone()).await?;
-        self.refocus(&home, focused).await?;
-        Ok(moved)
+        let args = json!({
+            "session_id": session,
+            "window_id": tab,
+            "to_session_id": to,
+            "before_window_id": before,
+            "focus": true,
+        });
+        let after = After::Transfer {
+            focused: self.focused_block().await.ok().map(|(_, block)| block),
+            reveal: Reveal {
+                tab: workspace(&to, &tab),
+                was: self.on_screen().await?,
+            },
+            to,
+        };
+        self.send_change(&session, "session.transfer_window", args, after)
+            .await
     }
 
     /// Focus the pane that had it in a tab just moved, or else its first: none gets it by moving
     /// into a tab on screen.
-    async fn refocus(&self, tab: &str, focused: Option<String>) -> Result<()> {
+    pub(super) async fn refocus(&self, tab: &str, focused: Option<String>) -> Result<()> {
         let Some((_, window)) = self.sessions.at(tab) else {
             return Ok(());
         };
@@ -449,18 +461,26 @@ impl Daemon {
         self.change(&session, method, args).await
     }
 
-    /// Open a shell beside a session's block, on the host it runs on.
+    /// Have Rex open a shell beside a session's block, on the host it runs on.
     pub(super) async fn split(
         &mut self,
         (session, block): (String, String),
         side: Side,
-    ) -> Result<Value> {
+    ) -> Result<Outcome> {
         let host = self.sessions[&session]
             .relayed
             .get(&block)
             .map(String::as_str);
         let args = split_args(&session, &block, host, side);
-        self.change(&session, "session.new_split", args).await
+        let change = self.focus.supersede(&session);
+        let sent = self
+            .send_change(&session, "session.new_split", args, After::Split(change))
+            .await;
+        if sent.is_err() {
+            // No answer will come.
+            self.focus.answered(&session, change);
+        }
+        sent
     }
 
     /// Move the focused window to its block's tab, and show the tab.
@@ -485,7 +505,7 @@ impl Daemon {
     }
 
     /// Close a session's block. Rex holds it a while, for `undo_close`.
-    pub(super) async fn close(&mut self, (session, block): (String, String)) -> Result<Value> {
+    pub(super) async fn close(&mut self, (session, block): (String, String)) -> Result<Outcome> {
         let host = self.host_of(&session);
         // Rex holds a closed block only for a client in its session, and until that leaves.
         self.rex(&host)?
@@ -496,30 +516,21 @@ impl Daemon {
             "block_id": block,
             "undoable_for_secs": UNDOABLE.as_secs(),
         });
-        let closed: Value = self.rex(&host)?.call("block.close", args).await?;
-        self.closed.push(host.clone());
-
-        self.take_in(&host, &session).await?;
-        Ok(closed)
+        let sent = self
+            .send_change(&session, "block.close", args, After::Close)
+            .await?;
+        // Now, for an undo that comes right after it.
+        self.closed.push(host);
+        Ok(sent)
     }
 
     /// Bring back the block closed last, and show its tab.
-    async fn undo_close(&mut self) -> Result<Value> {
-        #[derive(serde::Deserialize)]
-        struct Reopened {
-            session_id: String,
-            window_id: String,
-        }
-
+    async fn undo_close(&mut self) -> Result<Outcome> {
+        const METHOD: &str = "client.undo_close";
+        let after = After::UndoClose(self.on_screen().await?);
         let host = self.closed.pop().context("nothing closed to bring back")?;
-        let reopened: Reopened = self
-            .rex(&host)?
-            .call("client.undo_close", json!({}))
-            .await
-            .context("the closed pane is gone")?;
-
-        let home = workspace(&reopened.session_id, &reopened.window_id);
-        self.reveal(&host, &[&reopened.session_id], home).await
+        // Of which session, only the answer tells.
+        self.send_to(host, "", METHOD, json!({}), after).await
     }
 
     /// The focused window's block, and the session holding it.
