@@ -103,11 +103,13 @@ PluginComponent {
 
     // Only typing takes the keyboard. With it, closing would refocus the window from before,
     // which hides the tab just shown: it is on a special workspace.
+    // Exclusively: by DMS's own choice on Hyprland, the closing menu can have what is typed go to
+    // the terminal behind.
     function updateFocus() {
         if (!root.popout)
             return;
         const typing = root.editing !== null || root.addingHost;
-        root.popout.customKeyboardFocus = typing ? null : WlrKeyboardFocus.None;
+        root.popout.customKeyboardFocus = typing ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None;
         root.popout.hoverDismissSuspended = typing;
     }
 
