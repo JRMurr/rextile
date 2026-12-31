@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::{
     Around, Launcher, TICK,
@@ -88,6 +88,8 @@ pub struct Rig {
     pub clock: Option<Clock>,
     /// How many windows the user closed.
     pub quits: usize,
+    /// Commands whose answer the test hasn't waited for.
+    pub running: JoinSet<anyhow::Result<Value>>,
     /// In place of the notification server.
     pub desk: Desk,
     endpoint: String,
@@ -131,6 +133,7 @@ impl Rig {
             wm,
             clock: None,
             quits: 0,
+            running: JoinSet::new(),
             desk,
             endpoint,
             launcher,

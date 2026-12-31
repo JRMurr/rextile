@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, watch};
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::operate;
+use super::split::Then;
 use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
@@ -145,6 +146,16 @@ impl Daemon {
                 self.finish_later(write, async move { running?.await });
                 return Ok(());
             }
+            Ok(Request::Split(side)) => {
+                let sent = async { self.split(self.focused_block().await?, side).await }.await;
+                match sent {
+                    Ok(sent) => {
+                        self.await_split(sent, Then::Answer(write));
+                        return Ok(());
+                    }
+                    Err(err) => Err(err),
+                }
+            }
             Ok(Request::RexKey) => {
                 let leading = self.leading().await;
                 tokio::spawn(async move {
@@ -199,7 +210,6 @@ impl Daemon {
             Request::CloseTab(tab) => self.close_tab(&tab).await,
             Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
-            Request::Split(side) => self.split(self.focused_block().await?, side).await,
             Request::Back => self.back().await,
             Request::Native => Ok(json!(self.native().await?)),
             Request::Send(send) => self.send(send).await,
@@ -217,6 +227,7 @@ impl Daemon {
             Request::Open(_)
             | Request::Prompt(_)
             | Request::Run(_)
+            | Request::Split(_)
             | Request::RexKey
             | Request::Wait(_)
             | Request::Ports
@@ -449,22 +460,6 @@ impl Daemon {
         self.change(&session, method, args).await
     }
 
-    /// Open a shell beside a session's block, on the host it runs on.
-    pub(super) async fn split(
-        &mut self,
-        (session, block): (String, String),
-        side: Side,
-    ) -> Result<Value> {
-        let host = self.sessions[&session]
-            .relayed
-            .get(&block)
-            .map(String::as_str);
-        let args = split_args(&session, &block, host, side);
-        // The new pane gets the focus.
-        self.finish_telling(&session).await?;
-        self.change(&session, "session.new_split", args).await
-    }
-
     /// Move the focused window to its block's tab, and show the tab.
     async fn back(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
@@ -611,7 +606,7 @@ fn located(session: &SessionEntry) -> String {
 }
 
 /// `session.new_split`'s arguments: a shell on `side` of `block`, focused.
-fn split_args(session: &str, block: &str, host: Option<&str>, side: Side) -> Value {
+pub(super) fn split_args(session: &str, block: &str, host: Option<&str>, side: Side) -> Value {
     let (direction, half) = match side {
         Side::Left => (Direction::Horizontal, BEFORE),
         Side::Right => (Direction::Horizontal, AFTER),

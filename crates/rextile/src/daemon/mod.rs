@@ -26,6 +26,7 @@ pub mod rig;
 mod send;
 mod serve;
 mod sessions;
+mod split;
 mod state;
 mod zoom;
 
@@ -37,6 +38,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
@@ -122,6 +124,8 @@ struct Daemon {
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
     focus: Focus,
+    /// The splits that Rex is yet to make.
+    splits: JoinSet<split::Done>,
     bare: Option<Bare>,
     notifier: Notifier,
 }
@@ -198,6 +202,7 @@ async fn run_in(
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
         focus: Focus::default(),
+        splits: JoinSet::new(),
         bare: None,
         notifier,
         held: None,
@@ -230,6 +235,7 @@ async fn run_in(
             Some(finished) = runs.recv() => daemon.finish(finished).await,
             Some(led) = leads.recv() => daemon.led(led).await,
             Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
+            Some(Ok(done)) = daemon.splits.join_next() => daemon.split_done(done).await,
             Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
             _ = daemon.forwards.changed() => {}

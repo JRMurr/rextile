@@ -61,6 +61,10 @@ let
       end,
     }
     rex.action {
+      name = "slow", title = "Take a while",
+      run = function() rex.exec { "sleep", "15" } end,
+    }
+    rex.action {
       name = "perform", title = "Show at once",
       run = function()
         local made = session("performed")
@@ -253,6 +257,24 @@ pkgs.testers.runNixOSTest {
 
         wait_for(lambda: block_class(new) in left(), "the new pane", 60)
         wait_for(lambda: left()[block_class(asker)] < left()[block_class(new)], "it on the right")
+
+    with subtest("a split waits for a slow action, and nothing else does"):
+        before = tiled()
+        start("slow", "rextile run slow")
+        time.sleep(2 * SLOW)  # Rex is at it by now.
+        start("split", "rextile split down")
+        time.sleep(1)
+        rextile("ls")
+        rextile("show picked")
+        rextile("show performed")
+        # Else the split didn't have to wait, and this shows nothing.
+        for name in ["slow", "split"]:
+            machine.fail(f"test -s /tmp/{name}.code")
+        assert tiled() == before, tiled()
+        for name in ["slow", "split"]:
+            assert ended(name)[0] == "0", ended(name)
+        [late] = [block for block in tiled() if block not in before]
+        wait_for(lambda: block_class(late) in left(), "the late pane", 60)
 
     with subtest("a question asked from a floating pane stays in front of the floating panes"):
         PROMPT = "dev.rextile.prompt"

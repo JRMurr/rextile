@@ -1,6 +1,8 @@
 //! The actions Rex has its clients perform, by the names that key bindings use too: those that an
 //! action of a server's configuration file queues, and those another client asks for.
 
+use std::collections::VecDeque;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,6 +10,7 @@ use tokio::net::unix::OwnedWriteHalf;
 
 use super::Daemon;
 use super::serve::answer;
+use super::split::{Sent, Then};
 use rex_client::control::unless_lost;
 use rextile_ipc::copying::Operation;
 use rextile_ipc::operate::{Task, operation};
@@ -30,6 +33,22 @@ pub struct Ran {
 pub struct Finished {
     pub ran: Ran,
     pub client: OwnedWriteHalf,
+}
+
+/// What an action queued that is yet to be performed, and who waits for that.
+pub(super) struct Queue {
+    ran: Ran,
+    left: VecDeque<Queued>,
+    /// The name of the one performed last.
+    last: String,
+    client: OwnedWriteHalf,
+}
+
+#[derive(Deserialize)]
+struct Queued {
+    action: String,
+    #[serde(default)]
+    args: Value,
 }
 
 /// What a client action does here.
@@ -122,48 +141,64 @@ impl Daemon {
 
     /// Perform what an action queued, then answer who ran it.
     pub(super) async fn finish(&mut self, finished: Finished) {
-        let Finished { ran, mut client } = finished;
-        let done = self.perform_queued(&ran).await;
-        // Whoever ran it may be gone.
-        let _ = answer(&mut client, done.map(|()| ran.reply)).await;
-    }
-
-    /// Perform the client actions in its reply, in order, up to one that fails: the next may count
-    /// on it.
-    async fn perform_queued(&mut self, ran: &Ran) -> Result<()> {
         #[derive(Deserialize)]
         struct Reply {
-            client_actions: Option<Vec<Queued>>,
-        }
-        #[derive(Deserialize)]
-        struct Queued {
-            action: String,
-            #[serde(default)]
-            args: Value,
+            client_actions: Option<VecDeque<Queued>>,
         }
 
-        let queued = Reply::deserialize(&ran.reply)?.client_actions;
-        for Queued { action, args } in queued.unwrap_or_default() {
-            let Some(deed) = Deed::of(&action, &args)? else {
-                eprintln!("rextile: an action queued {action}, which rextile doesn't have");
-                continue;
-            };
-            let done = self.do_deed(deed, &ran.host, ran.pane.as_ref()).await;
-            done.with_context(|| action)?;
-        }
-        Ok(())
+        let Finished { ran, mut client } = finished;
+        let left = match Reply::deserialize(&ran.reply) {
+            Ok(reply) => reply.client_actions.unwrap_or_default(),
+            Err(err) => return drop(answer(&mut client, Err(err.into())).await),
+        };
+        let queue = Queue {
+            ran,
+            left,
+            last: String::new(),
+            client,
+        };
+        self.perform_queued(queue, Ok(())).await;
     }
 
+    /// Perform what is left of a queue, in order, up to one that fails: the next may count on it.
+    /// `done` is how the last went.
+    pub(super) async fn perform_queued(&mut self, mut queue: Queue, mut done: Result<()>) {
+        while done.is_ok()
+            && let Some(Queued { action, args }) = queue.left.pop_front()
+        {
+            queue.last = action;
+            let ran = &queue.ran;
+            done = match Deed::of(&queue.last, &args) {
+                Ok(Some(deed)) => match self.do_deed(deed, &ran.host, ran.pane.as_ref()).await {
+                    Ok(Some(split)) => return self.await_split(split, Then::Perform(queue)),
+                    Ok(None) => Ok(()),
+                    Err(err) => Err(err),
+                },
+                Ok(None) => {
+                    let action = &queue.last;
+                    eprintln!("rextile: an action queued {action}, which rextile doesn't have");
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            };
+        }
+
+        let done = done.with_context(|| queue.last);
+        // Whoever ran it may be gone.
+        let _ = answer(&mut queue.client, done.map(|()| queue.ran.reply)).await;
+    }
+
+    /// Gives the split that Rex is yet to make, if it is one.
     pub(super) async fn do_deed(
         &mut self,
         deed: Deed,
         host: &str,
         pane: Option<&(String, String)>,
-    ) -> Result<()> {
+    ) -> Result<Option<Sent>> {
         match deed {
-            Deed::Select(select) => self.select(host, select).await,
+            Deed::Select(select) => self.select(host, select).await.map(|()| None),
             Deed::Pane(deed) => self.act_on(pane.context("it ran on no pane")?, deed).await,
-            Deed::Command(request) => self.handle(request).await.map(drop),
+            Deed::Command(request) => self.handle(request).await.map(|_| None),
         }
     }
 
@@ -182,7 +217,11 @@ impl Daemon {
     }
 
     /// Do something to the pane an action ran on, wherever the focus is by now.
-    async fn act_on(&mut self, (session, block): &(String, String), deed: PaneDeed) -> Result<()> {
+    async fn act_on(
+        &mut self,
+        (session, block): &(String, String),
+        deed: PaneDeed,
+    ) -> Result<Option<Sent>> {
         // The action may have changed or closed it.
         let host = self.host_of(session);
         unless_lost(self.refresh(&host, session).await)?;
@@ -193,7 +232,7 @@ impl Daemon {
 
         let pane = (session.id.clone(), block.clone());
         let done = match deed {
-            PaneDeed::Split(side) => self.split(pane, side).await,
+            PaneDeed::Split(side) => return self.split(pane, side).await.map(Some),
             PaneDeed::Close => self.close(pane).await,
             PaneDeed::Zoom => self.toggle_zoom(pane).await,
             PaneDeed::Float => self.toggle_float(pane).await,
@@ -202,7 +241,7 @@ impl Daemon {
                 sent.map(|()| Value::Null)
             }
         };
-        done.map(drop)
+        done.map(|_| None)
     }
 
     /// Show a session's tab. One not known yet is on `host`.

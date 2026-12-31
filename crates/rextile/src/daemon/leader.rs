@@ -20,6 +20,7 @@ use super::Daemon;
 use super::client_actions::Deed;
 use super::customs::Origin;
 use super::serve::answer;
+use super::split::Then;
 use crate::model::{LOCAL, block_class};
 use crate::wm::Binds;
 use rextile_ipc::leader::{Binding, Chosen};
@@ -210,8 +211,11 @@ impl Daemon {
         let Chosen { action, args, .. } = chosen;
         match Deed::of(&action, &args) {
             Ok(Some(deed)) => {
-                let done = self.do_deed(deed, LOCAL, Some(&pane)).await;
-                let _ = answer(&mut window, done.map(|()| Value::Null)).await;
+                let done = match self.do_deed(deed, LOCAL, Some(&pane)).await {
+                    Ok(Some(split)) => return self.await_split(split, Then::Answer(window)),
+                    done => done.map(|_| Value::Null),
+                };
+                let _ = answer(&mut window, done).await;
             }
             Ok(None) => {
                 let running = self.starting(LOCAL, (&action, args), Origin::Key, Some(pane));
