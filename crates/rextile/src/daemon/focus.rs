@@ -262,7 +262,10 @@ impl Daemon {
         let Some(window) = self.window_of(block) else {
             return Ok(());
         };
-        self.wm.give_focus(&window.address).await?;
+        let Some(tab) = &window.hidden else {
+            return Ok(());
+        };
+        self.wm.focus_within(tab, &window.address).await?;
         self.focus.seen = Some(block.into());
         Ok(())
     }
