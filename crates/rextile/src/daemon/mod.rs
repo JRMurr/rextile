@@ -817,7 +817,10 @@ impl Daemon {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
             Action::Close { address } => self.wm.close(&address).await?,
-            Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
+            Action::Move { address, workspace } => {
+                self.wm.move_to(&address, &workspace).await?;
+                self.look_again().await?;
+            }
             Action::Release { address } => self.wm.release(&address).await?,
         }
         Ok(())

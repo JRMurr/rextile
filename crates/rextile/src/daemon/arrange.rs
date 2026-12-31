@@ -207,7 +207,10 @@ impl Daemon {
         let class = block_class(block);
         let away = |w: &&Placed| w.class == class && w.hidden.as_ref() != Some(&home);
         match windows.iter().find(away) {
-            Some(window) => self.wm.move_to(&window.address, &home).await,
+            Some(window) => {
+                self.wm.move_to(&window.address, &home).await?;
+                self.look_again().await
+            }
             None => Ok(()),
         }
     }

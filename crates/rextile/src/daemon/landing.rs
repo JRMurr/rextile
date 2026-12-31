@@ -139,6 +139,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// A window was moved, maybe off the screen with the focus, which no event tells: once it has
+    /// that again, that is news.
+    pub(super) async fn look_again(&mut self) -> Result<()> {
+        let focused = self.wm.focused().await?;
+        let on = focused.and_then(|window| class_block(&window.class));
+        self.focus.seen.take_if(|seen| on.as_ref() != Some(seen));
+        Ok(())
+    }
+
     /// Take in that `block` has the focus. Rex is told only of a change: it may have moved on
     /// since it heard of this one.
     async fn see(&mut self, block: String) -> Result<()> {

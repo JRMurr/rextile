@@ -1180,6 +1180,34 @@ fn a_refused_split_leaves_the_focus_with_the_user() {
     });
 }
 
+/// No event tells that a window lost the focus by being moved off the screen.
+#[test]
+fn a_pane_moved_to_a_hidden_tab_and_focused_there_is_focused_in_rex() {
+    simulate(0, async {
+        let (rig, rex) = start("moved-off").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+
+        // None is left to take the focus.
+        elsewhere("block.close", json!({"block_id": block(1)})).await;
+        settled(&rig, &rex).await;
+        let beside = json!({
+            "block_id": block(2), "anchor_block_id": block(3),
+            "direction": "horizontal", "side": "after", "ratio": 0.5,
+        });
+        elsewhere("session.move_block", beside).await;
+        elsewhere("session.focus_block", json!({"block_id": block(3)})).await;
+        settled(&rig, &rex).await;
+
+        // Straight to it, as from a list of windows.
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        assert_eq!(rex.model().focused(RIGHT), Some(block(2).as_str()));
+        rig.daemon.abort();
+    });
+}
+
 /// The last word before the tab was hidden waits for an answer still.
 #[tokio::test]
 async fn a_tab_hidden_before_rex_heard_of_the_focus_comes_back_on_it() {
