@@ -14,7 +14,7 @@ use super::Daemon;
 use crate::model::{class_block, workspace};
 
 /// How soon after a tab is shown a menu that closes can take the screen from it.
-const MENU_CLOSES: Duration = Duration::from_secs(1);
+pub(super) const MENU_CLOSES: Duration = Duration::from_secs(1);
 
 /// A tab shown before it had a window to focus, by workspace, until one gets the focus.
 pub(super) struct Bare {

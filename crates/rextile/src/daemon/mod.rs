@@ -3,6 +3,7 @@
 
 mod arrange;
 mod calls;
+mod change;
 mod client_actions;
 mod customs;
 mod endings;
@@ -26,7 +27,6 @@ pub mod rig;
 mod send;
 mod serve;
 mod sessions;
-mod split;
 mod state;
 mod zoom;
 
@@ -38,7 +38,6 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
@@ -46,6 +45,7 @@ use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
 use calls::CallOn;
+use change::Changes;
 use client_actions::Finished;
 use endings::Endings;
 use float::{Floated, Left};
@@ -124,8 +124,7 @@ struct Daemon {
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
     focus: Focus,
-    /// The splits that Rex is yet to make.
-    splits: JoinSet<split::Done>,
+    changes: Changes,
     bare: Option<Bare>,
     notifier: Notifier,
 }
@@ -202,7 +201,7 @@ async fn run_in(
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
         focus: Focus::default(),
-        splits: JoinSet::new(),
+        changes: Changes::default(),
         bare: None,
         notifier,
         held: None,
@@ -235,7 +234,7 @@ async fn run_in(
             Some(finished) = runs.recv() => daemon.finish(finished).await,
             Some(led) = leads.recv() => daemon.led(led).await,
             Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
-            Some(Ok(done)) = daemon.splits.join_next() => daemon.split_done(done).await,
+            Some(done) = daemon.changes.next() => daemon.changed(done).await,
             Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
             _ = daemon.forwards.changed() => {}

@@ -9,8 +9,8 @@ use serde_json::Value;
 use tokio::net::unix::OwnedWriteHalf;
 
 use super::Daemon;
+use super::change::{Outcome, Then, Toggle};
 use super::serve::answer;
-use super::split::{Sent, Then};
 use rex_client::control::unless_lost;
 use rextile_ipc::copying::Operation;
 use rextile_ipc::operate::{Task, operation};
@@ -170,9 +170,9 @@ impl Daemon {
             let ran = &queue.ran;
             done = match Deed::of(&queue.last, &args) {
                 Ok(Some(deed)) => match self.do_deed(deed, &ran.host, ran.pane.as_ref()).await {
-                    Ok(Some(split)) => return self.await_split(split, Then::Perform(queue)),
-                    Ok(None) => Ok(()),
+                    Ok(Outcome::Done(_)) => Ok(()),
                     Err(err) => Err(err),
+                    later => return drop(self.follow_up(later, Then::Perform(queue))),
                 },
                 Ok(None) => {
                     let action = &queue.last;
@@ -188,17 +188,19 @@ impl Daemon {
         let _ = answer(&mut queue.client, done.map(|()| queue.ran.reply)).await;
     }
 
-    /// Gives the split that Rex is yet to make, if it is one.
     pub(super) async fn do_deed(
         &mut self,
         deed: Deed,
         host: &str,
         pane: Option<&(String, String)>,
-    ) -> Result<Option<Sent>> {
+    ) -> Result<Outcome> {
         match deed {
-            Deed::Select(select) => self.select(host, select).await.map(|()| None),
+            Deed::Select(select) => {
+                self.select(host, select).await?;
+                Ok(Outcome::Done(Value::Null))
+            }
             Deed::Pane(deed) => self.act_on(pane.context("it ran on no pane")?, deed).await,
-            Deed::Command(request) => self.handle(request).await.map(|_| None),
+            Deed::Command(request) => self.handle(request).await,
         }
     }
 
@@ -221,7 +223,7 @@ impl Daemon {
         &mut self,
         (session, block): &(String, String),
         deed: PaneDeed,
-    ) -> Result<Option<Sent>> {
+    ) -> Result<Outcome> {
         // The action may have changed or closed it.
         let host = self.host_of(session);
         unless_lost(self.refresh(&host, session).await)?;
@@ -230,18 +232,17 @@ impl Daemon {
             .holding(block)
             .with_context(|| format!("the pane the action ran on is gone: {block}"))?;
 
-        let pane = (session.id.clone(), block.clone());
-        let done = match deed {
-            PaneDeed::Split(side) => return self.split(pane, side).await.map(Some),
-            PaneDeed::Close => self.close(pane).await,
-            PaneDeed::Zoom => self.toggle_zoom(pane).await,
-            PaneDeed::Float => self.toggle_float(pane).await,
+        let (session, block) = (session.id.clone(), block.clone());
+        match deed {
+            PaneDeed::Split(side) => self.split((session, block), side).await,
+            PaneDeed::Close => self.close((session, block)).await,
+            PaneDeed::Zoom => self.toggle(session, Toggle::Zoom(block)).await,
+            PaneDeed::Float => self.toggle(session, Toggle::Float(block)).await,
             PaneDeed::Copying(step) => {
-                let sent = self.operated.send(block, Task::Copying(step));
-                sent.map(|()| Value::Null)
+                self.operated.send(&block, Task::Copying(step))?;
+                Ok(Outcome::Done(Value::Null))
             }
-        };
-        done.map(|_| None)
+        }
     }
 
     /// Show a session's tab. One not known yet is on `host`.

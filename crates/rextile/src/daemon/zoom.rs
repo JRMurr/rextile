@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::Daemon;
+use super::change::{After, Outcome};
 use crate::model::{Session, Window, block_class, class_block, workspace};
 use crate::wm::{Placed, Zoom};
 
@@ -147,7 +148,7 @@ impl Daemon {
     pub(super) async fn toggle_zoom(
         &mut self,
         (session, block): (String, String),
-    ) -> Result<Value> {
+    ) -> Result<Outcome> {
         ensure!(self.wm.zooms(), "zoom works on Hyprland only");
         let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
         let zoom = match tab.zoomed.as_ref() == Some(&block) {
@@ -155,6 +156,7 @@ impl Daemon {
             false => Zoom::In,
         };
         let args = args(&session, &block, zoom);
-        self.change(&session, METHOD, args).await
+        self.send_change(&session, METHOD, args, After::Nothing)
+            .await
     }
 }

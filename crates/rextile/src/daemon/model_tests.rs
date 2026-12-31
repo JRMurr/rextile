@@ -976,6 +976,103 @@ fn a_pane_focused_after_a_split_was_asked_for_keeps_the_focus() {
     });
 }
 
+/// Each that Rex makes only once the action is over, and what it takes in the end.
+#[test]
+fn no_command_during_an_action_holds_up_another() {
+    let to_front = Request::MoveTab(MoveTab {
+        tab: RIGHT.into(),
+        before: Some(LEFT.into()),
+        to: None,
+    });
+    let cases = [
+        ("close", Request::Close, 2),
+        ("end", Request::CloseTab(LEFT.into()), 2),
+        ("reorder", to_front, 2),
+        ("new", Request::NewTab(SESSION.into()), 2),
+        ("float", Request::Float, 2),
+        ("minimize", Request::Minimize, 5),
+        ("restore", Request::Restore, 2),
+        ("undo", Request::UndoClose, 2),
+    ];
+    for (name, request, on) in cases {
+        simulate(0, async {
+            let (mut rig, rex) = start_with("busy", with_floats()).await;
+            rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+            if name == "undo" {
+                rig.wm.focus(Some(&block_class(&block(6))));
+                send(&Request::Close).await.unwrap();
+            }
+            rig.wm.focus(Some(&block_class(&block(on))));
+            settled(&rig, &rex).await;
+            run_action(&mut rig, &rex, ACTION).await;
+            let before = format!("{:?}", rex.model().windows);
+
+            let started = now();
+            rig.running.spawn(async move { send(&request).await });
+            moment().await;
+            send(&Request::Ls).await.unwrap();
+            assert!(now() < started + ACTION / 2, "{name} held up the daemon");
+            assert_eq!(format!("{:?}", rex.model().windows), before, "{name}");
+
+            while let Some(done) = rig.running.join_next().await {
+                done.unwrap().unwrap();
+            }
+            settled(&rig, &rex).await;
+            assert_ne!(format!("{:?}", rex.model().windows), before, "{name}");
+            looked_at(&rig.wm, &rex.model());
+            rig.daemon.abort();
+        });
+    }
+}
+
+/// The second goes by what became of the first.
+#[test]
+fn a_pane_floated_twice_during_an_action_is_tiled_again() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-twice").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        run_action(&mut rig, &rex, ACTION).await;
+
+        for _ in 0..2 {
+            rig.running.spawn(async { send(&Request::Float).await });
+            moment().await;
+        }
+        while let Some(done) = rig.running.join_next().await {
+            done.unwrap().unwrap();
+        }
+        settled(&rig, &rex).await;
+        let left = &rex.model().windows[0];
+        assert_eq!(left.tiled.as_ref().unwrap().blocks(), [block(1), block(2)]);
+        rig.daemon.abort();
+    });
+}
+
+/// The user moved on while Rex took its time.
+#[test]
+fn a_late_new_tab_leaves_the_user_on_the_tab_shown_since() {
+    simulate(0, async {
+        let (mut rig, rex) = start("busy-new").await;
+        rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+        rig.wm.focus(Some(&block_class(&block(2))));
+        settled(&rig, &rex).await;
+        run_action(&mut rig, &rex, ACTION).await;
+        rig.running
+            .spawn(async { send(&Request::NewTab(SESSION.into())).await });
+        moment().await;
+        send(&Request::Show(RIGHT.into())).await.unwrap();
+
+        while let Some(done) = rig.running.join_next().await {
+            done.unwrap().unwrap();
+        }
+        settled(&rig, &rex).await;
+        assert_eq!(rex.model().windows.len(), 3);
+        assert_eq!(rig.wm.shown(), Some(workspace(SESSION, RIGHT)));
+        rig.daemon.abort();
+    });
+}
+
 /// Rex is to hear of the last focus change still.
 #[test]
 fn a_refused_split_leaves_the_focus_with_the_user() {
@@ -1396,6 +1493,7 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             // What it does isn't all of the command's doing.
             command(tc, rig, rex, Pace::Overlapping).await;
             if pace == Pace::Settling {
+                over(rig).await;
                 settled(rig, rex).await;
                 rig.wm.let_be();
             }
@@ -1467,8 +1565,8 @@ async fn command(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
         rig.wm.hide(&tab).await.unwrap();
     }
     let was = rig.wm.shown();
-    // The user goes on before it is made.
-    if what == "split" && pace == Pace::Overlapping {
+    // The user goes on before it is done.
+    if pace == Pace::Overlapping && tc.draw(gs::booleans()) {
         rig.running.spawn(async move { send(&request).await });
         return;
     }

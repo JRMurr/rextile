@@ -17,10 +17,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::Daemon;
+use super::change::Then;
 use super::client_actions::Deed;
 use super::customs::Origin;
 use super::serve::answer;
-use super::split::Then;
 use crate::model::{LOCAL, block_class};
 use crate::wm::Binds;
 use rextile_ipc::leader::{Binding, Chosen};
@@ -211,11 +211,10 @@ impl Daemon {
         let Chosen { action, args, .. } = chosen;
         match Deed::of(&action, &args) {
             Ok(Some(deed)) => {
-                let done = match self.do_deed(deed, LOCAL, Some(&pane)).await {
-                    Ok(Some(split)) => return self.await_split(split, Then::Answer(window)),
-                    done => done.map(|_| Value::Null),
-                };
-                let _ = answer(&mut window, done).await;
+                let outcome = self.do_deed(deed, LOCAL, Some(&pane)).await;
+                if let Some((made, then)) = self.follow_up(outcome, Then::Answer(window)) {
+                    self.end(made, then).await;
+                }
             }
             Ok(None) => {
                 let running = self.starting(LOCAL, (&action, args), Origin::Key, Some(pane));
