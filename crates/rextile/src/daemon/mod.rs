@@ -205,6 +205,8 @@ async fn run_in(
     daemon.check_binds().await;
     daemon.install().await?;
     logged(daemon.replace_terms().await);
+    // One on screen may be empty, until an undo brings its panes back.
+    daemon.opened.extend(daemon.wm.shown_tabs().await?);
     daemon.publish();
 
     let mut tick = tokio::time::interval(TICK);

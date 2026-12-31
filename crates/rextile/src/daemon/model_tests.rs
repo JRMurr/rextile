@@ -844,6 +844,29 @@ async fn a_pane_whose_window_opens_late_has_one() {
     assert_eq!(rig.wm.open().iter().filter(|c| **c == class).count(), 1);
 }
 
+/// The window manager keeps it on screen, though empty.
+#[tokio::test]
+async fn a_tab_closed_before_a_restart_has_its_windows_after_an_undo() {
+    let (mut rig, rex) = start("undo-restart").await;
+    let right = workspace(SESSION, RIGHT);
+    assert_eq!(rig.wm.shown(), Some(right.clone()));
+    for n in [3, 4] {
+        elsewhere("block.close", json!({"block_id": block(n)})).await;
+    }
+    eventually("no windows", || rig.wm.classes(&right).is_empty()).await;
+    assert_eq!(rig.wm.shown(), Some(right.clone()));
+
+    rig.restart().await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    elsewhere("client.undo_close", json!({})).await;
+
+    eventually("its window", || {
+        rig.wm.home(&block(4)) == Some(right.clone())
+    })
+    .await;
+    settled(&rig, &rex).await;
+}
+
 /// What a new pane runs. The sandbox has no login shell.
 fn shell() -> Value {
     json!({"block": {
