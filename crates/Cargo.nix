@@ -27687,6 +27687,7 @@ let
             packageId = "tokio";
             features = [
               "io-util"
+              "macros"
               "net"
               "rt"
               "sync"
