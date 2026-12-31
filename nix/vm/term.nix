@@ -202,18 +202,23 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the cursor blinks unless the program has it steady"):
         def looks():
-            """How many ways the window looks while nothing happens."""
+            """How the window looks each time, while nothing happens."""
             time.sleep(SLOW)
             left, top, width, height = area()
             grim = f"as-user grim -t ppm -g '{left},{top} {width}x{height}' - | md5sum"
-            return len(set(machine.succeed(f"for _ in $(seq 12); do {grim}; sleep 0.2; done").split("\n")) - {""})
+            return machine.succeed(f"for _ in $(seq 12); do {grim}; date +%T.%N; sleep 0.2; done")
+
+        def expect_looks(count):
+            seen = looks()
+            found = {line for line in seen.splitlines() if line.endswith("-")}
+            assert len(found) == count, f"{len(found)} looks, not {count}:\n{seen}"
 
         rex(f"send -b {block} --submit \"clear; printf '\\e[1 q'\"")
-        assert looks() == 2, "it doesn't blink"
+        expect_looks(2)
         rex(f"send -b {block} --submit \"clear; printf '\\e[2 q'\"")
-        assert looks() == 1, "it blinks"
+        expect_looks(1)
         rex(f"send -b {block} --submit \"clear; printf '\\e[0 q'\"")
-        assert looks() == 2, "it doesn't blink by default"
+        expect_looks(2)
 
     with subtest("underlines come in styles"):
         styles = r"clear; for n in 1 2 3 4 5; do printf '\e[4:%dmunderlined\e[0m\n\n' $n; done"

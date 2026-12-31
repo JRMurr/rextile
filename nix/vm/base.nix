@@ -17,11 +17,13 @@ let
   session =
     {
       hyprland = {
+        state = "hyprctl --batch 'monitors ; clients ; activewindow'";
         command = "Hyprland -c ${hyprlandConfig}";
         socket = "${runtimeDir}/hypr/*/.socket.sock";
         env = "HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)";
       };
       sway = {
+        state = "swaymsg -t get_tree";
         command = "sway -c ${./sway.conf}";
         socket = "${runtimeDir}/sway-ipc.*.sock";
         env = "SWAYSOCK=$(ls ${runtimeDir}/sway-ipc.*.sock | head -1)";
@@ -128,6 +130,21 @@ in
   prelude = ''
     import json
     import time
+    from contextlib import contextmanager
+
+    named_subtest = subtest
+
+    @contextmanager
+    def subtest(name):
+        """The driver's, which says how things stand when it fails."""
+        with named_subtest(name):
+            try:
+                yield
+            except Exception:
+                for command in ["${session.state}", "rextile ls --json"]:
+                    _, state = machine.execute(f"timeout 10 as-user {command} 2>&1")
+                    print(f"at the failure, {command}:\n{state}")
+                raise
 
     machine.wait_for_unit("multi-user.target")
     # Without KVM, QEMU emulates the CPU and everything takes many times longer.

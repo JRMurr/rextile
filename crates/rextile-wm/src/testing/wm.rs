@@ -44,6 +44,9 @@ struct Coming {
     tab: String,
 }
 
+/// What the user does while the daemon is at something.
+type Interruption = Box<dyn FnOnce(&FakeWm) + Send>;
+
 /// Clones share one state: a test keeps one and gives the daemon another.
 #[derive(Clone, Default)]
 pub struct FakeWm(Arc<Mutex<State>>);
@@ -89,6 +92,8 @@ struct State {
     listeners: Vec<UnboundedSender<Event>>,
     /// The command that ends the process of all windows.
     fatal: Option<String>,
+    /// What happens once this many more calls were made.
+    interruption: Option<(usize, Interruption)>,
 }
 
 impl State {
@@ -189,6 +194,17 @@ impl State {
         Ok(())
     }
 
+    fn show(&mut self, tab: &str) {
+        // As Hyprland does: the window used last gets the focus, and it tells of that first.
+        if self.shown.as_deref() != Some(tab) {
+            self.end_zoom(tab);
+            self.shown = Some(tab.into());
+            self.seen.insert(tab.into());
+            self.refocus();
+        }
+        self.tell(Event::TabShown(Some(tab.into())));
+    }
+
     /// Take the tab on screen off it.
     fn hide(&mut self) {
         self.shown = None;
@@ -226,6 +242,36 @@ impl State {
 impl FakeWm {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().expect("no panic holds it")
+    }
+
+    /// The state, for a call through [`Wm`].
+    fn called(&self) -> MutexGuard<'_, State> {
+        let mut state = self.state();
+        let due = state.interruption.take_if(|(calls, _)| *calls == 0);
+        if let Some((calls, _)) = &mut state.interruption {
+            *calls -= 1;
+        }
+        let Some((_, interrupt)) = due else {
+            return state;
+        };
+        drop(state);
+        interrupt(self);
+        self.state()
+    }
+
+    /// Have something happen between two calls of the daemon, after `calls` more.
+    pub fn interrupt(&self, calls: usize, with: impl FnOnce(&FakeWm) + Send + 'static) {
+        self.state().interruption = Some((calls, Box::new(with)));
+    }
+
+    /// Nothing happens that is yet to by [`Self::interrupt`].
+    pub fn let_be(&self) {
+        self.state().interruption = None;
+    }
+
+    /// The user shows a tab.
+    pub fn show_by_hand(&self, tab: &str) {
+        self.state().show(tab);
     }
 
     /// From now on, windows open and close at `speed`.
@@ -524,23 +570,23 @@ impl FakeWm {
 #[async_trait]
 impl Wm for FakeWm {
     async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.arranged.push((tab.into(), tree.clone()));
         state.pass_over(tab);
         Ok(())
     }
 
     async fn rearranged(&self) -> Result<Vec<Rearranged>> {
-        Ok(std::mem::take(&mut self.state().rearranged))
+        Ok(std::mem::take(&mut self.called().rearranged))
     }
 
     async fn forget(&self, _tab: &str) -> Result<()> {
-        self.state().forgotten += 1;
+        self.called().forgotten += 1;
         Ok(())
     }
 
     async fn exec(&self, command: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         if state.fatal.as_deref() != Some(command) {
             return Ok(());
         }
@@ -549,7 +595,7 @@ impl Wm for FakeWm {
     }
 
     async fn spawn(&self, _command: &str, class: &str, tab: &str, _manner: Manner) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.spawned.push(class.into());
         let coming = Coming {
             class: class.into(),
@@ -563,7 +609,7 @@ impl Wm for FakeWm {
     }
 
     async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.window(address)?;
         state.floated += 1;
         state.floating.insert(address.into(), area);
@@ -574,12 +620,12 @@ impl Wm for FakeWm {
     }
 
     async fn moved(&self, address: &str, area: Area) -> Result<Option<Area>> {
-        let is = self.state().floating.get(address).copied();
+        let is = self.called().floating.get(address).copied();
         Ok(is.filter(|is| *is != area))
     }
 
     async fn tile(&self, address: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         ensure!(
             state.floating.remove(address).is_some(),
             "{address} is tiled"
@@ -589,7 +635,7 @@ impl Wm for FakeWm {
     }
 
     async fn stack(&self, _tab: &str, addresses: &[String]) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.stack.retain(|a| !addresses.contains(a));
         state.stack.extend_from_slice(addresses);
         Ok(())
@@ -600,18 +646,29 @@ impl Wm for FakeWm {
     }
 
     async fn zoom(&self, address: &str, zoom: Zoom) -> Result<()> {
-        self.state().zoom(address, zoom)
+        self.called().zoom(address, zoom)
     }
 
     async fn give_focus(&self, address: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.window(address)?;
         state.focus(Some(address));
         Ok(())
     }
 
+    async fn focus_within(&self, tab: &str, address: &str) -> Result<()> {
+        let mut state = self.called();
+        let mut windows = state.windows.iter();
+        let on = windows.find(|w| Some(&w.class) == state.focused.as_ref());
+        if on.is_some_and(|w| w.hidden.as_deref() == Some(tab)) {
+            state.window(address)?;
+            state.focus(Some(address));
+        }
+        Ok(())
+    }
+
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         state.popups.push(command.into());
         state.opened += 1;
         let address = state.opened.to_string();
@@ -632,22 +689,12 @@ impl Wm for FakeWm {
     }
 
     async fn show(&self, tab: &str) -> Result<()> {
-        let mut state = self.state();
-        // As Hyprland does: the window used last gets the focus, and it tells of that first.
-        if state.shown.as_deref() != Some(tab) {
-            state.end_zoom(tab);
-        }
-        if state.shown.as_deref() != Some(tab) {
-            state.shown = Some(tab.into());
-            state.seen.insert(tab.into());
-            state.refocus();
-        }
-        state.tell(Event::TabShown(Some(tab.into())));
+        self.called().show(tab);
         Ok(())
     }
 
     async fn hide(&self, tab: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         if state.shown.as_deref() == Some(tab) {
             state.hide();
         }
@@ -655,7 +702,7 @@ impl Wm for FakeWm {
     }
 
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         let window = state.window(address)?;
         window.hidden = Some(tab.into());
         let class = window.class.clone();
@@ -673,7 +720,7 @@ impl Wm for FakeWm {
     }
 
     async fn release(&self, address: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         let window = state.window(address)?;
         if window.hidden.take().is_none() {
             return Ok(());
@@ -689,7 +736,7 @@ impl Wm for FakeWm {
     }
 
     async fn close(&self, address: &str) -> Result<()> {
-        let mut state = self.state();
+        let mut state = self.called();
         if state.speed == Speed::Prompt {
             return state.remove(address);
         }
@@ -701,11 +748,11 @@ impl Wm for FakeWm {
     }
 
     async fn windows(&self) -> Result<Vec<Placed>> {
-        Ok(self.state().windows.clone())
+        Ok(self.called().windows.clone())
     }
 
     async fn focused(&self) -> Result<Option<Placed>> {
-        let state = self.state();
+        let state = self.called();
         let mut windows = state.windows.iter();
         Ok(windows
             .find(|w| Some(&w.class) == state.focused.as_ref())
@@ -713,11 +760,11 @@ impl Wm for FakeWm {
     }
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
-        Ok(self.state().shown.iter().cloned().collect())
+        Ok(self.called().shown.iter().cloned().collect())
     }
 
     async fn binds(&self) -> Result<Binds> {
-        Ok(self.state().binds)
+        Ok(self.called().binds)
     }
 
     async fn set_binds(&self, binds: Binds) -> Result<()> {

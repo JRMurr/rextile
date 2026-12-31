@@ -311,6 +311,11 @@ impl Wm for Hypr {
         self.dispatch(&focus(address)).await
     }
 
+    /// In one step: with another monitor focused by then, Hyprland would move the tab there.
+    async fn focus_within(&self, tab: &str, address: &str) -> Result<()> {
+        self.eval(&focus_within(&special(tab), address)).await
+    }
+
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
         self.eval(&rule(class, FLOATS)).await?;
         self.dispatch(&exec(command)).await
@@ -594,6 +599,16 @@ fn focus(address: &str) -> String {
     format!("hl.dsp.focus({{ window = {} }})", window(address))
 }
 
+/// Lua that focuses a window if one in `workspace` has the focus.
+fn focus_within(workspace: &str, address: &str) -> String {
+    format!(
+        "local on = hl.get_active_window() \
+         if on and on.workspace and on.workspace.name == {} then hl.dispatch({}) end",
+        lua_string(workspace),
+        focus(address)
+    )
+}
+
 fn window(address: &str) -> String {
     lua_string(&format!("address:{address}"))
 }
@@ -621,8 +636,11 @@ fn lua_string(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::Intent;
-    use crate::testing::{ByHand, Like, does_as_the_fake, draw_parts, read_parts, scratch};
+    use crate::testing::{
+        ByHand, Like, PATIENCE, does_as_the_fake, draw_parts, moment, read_parts, scratch,
+    };
     use crate::wm::Events as _;
+    use std::time::Instant;
 
     #[async_trait]
     impl ByHand for Hypr {
@@ -671,6 +689,53 @@ mod tests {
             }
         };
         tokio::join!(reloads, loads);
+    }
+
+    /// Such as when the user goes there just as the tab's windows have opened.
+    #[tokio::test]
+    #[ignore = "needs a Hyprland of its own; the vm-hypr-client check starts one"]
+    async fn a_tab_stays_on_its_monitor_once_another_has_the_focus() {
+        const TAB: &str = "rex-side";
+        const CLASSES: [&str; 2] = ["dev.rextile.side1", "dev.rextile.side2"];
+
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let hypr = Hypr::running(Path::new(&dir)).unwrap();
+        let main = hypr.monitors().await.unwrap().remove(0).name;
+        hypr.request("/output create headless side").await.unwrap();
+        hypr.dispatch(&focus_monitor("side")).await.unwrap();
+        hypr.show(TAB).await.unwrap();
+        for class in CLASSES {
+            let foot = format!("foot --app-id {class} sleep 600");
+            hypr.spawn(&foot, class, TAB, Manner::Tiled).await.unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            while !hypr
+                .windows()
+                .await
+                .unwrap()
+                .iter()
+                .any(|w| w.class == class)
+            {
+                assert!(Instant::now() < deadline, "no window of {class}");
+                moment().await;
+            }
+        }
+        let windows = hypr.windows().await.unwrap();
+        let first = windows.iter().find(|w| w.class == CLASSES[0]).unwrap();
+        let focused = async || hypr.focused().await.unwrap().map(|w| w.class);
+
+        hypr.focus_within(TAB, &first.address).await.unwrap();
+        assert_eq!(focused().await.as_deref(), Some(CLASSES[0]));
+
+        hypr.dispatch(&focus_monitor(&main)).await.unwrap();
+        hypr.focus_within(TAB, &first.address).await.unwrap();
+        let on = hypr.showing(TAB).await.unwrap().map(|m| m.name);
+        assert_eq!(on.as_deref(), Some("side"));
+        assert_eq!(focused().await, None);
+
+        for window in &windows {
+            hypr.close(&window.address).await.unwrap();
+        }
+        hypr.request("/output remove side").await.unwrap();
     }
 
     #[test]

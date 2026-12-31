@@ -844,6 +844,29 @@ async fn a_pane_whose_window_opens_late_has_one() {
     assert_eq!(rig.wm.open().iter().filter(|c| **c == class).count(), 1);
 }
 
+/// The window manager keeps it on screen, though empty.
+#[tokio::test]
+async fn a_tab_closed_before_a_restart_has_its_windows_after_an_undo() {
+    let (mut rig, rex) = start("undo-restart").await;
+    let right = workspace(SESSION, RIGHT);
+    assert_eq!(rig.wm.shown(), Some(right.clone()));
+    for n in [3, 4] {
+        elsewhere("block.close", json!({"block_id": block(n)})).await;
+    }
+    eventually("no windows", || rig.wm.classes(&right).is_empty()).await;
+    assert_eq!(rig.wm.shown(), Some(right.clone()));
+
+    rig.restart().await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    elsewhere("client.undo_close", json!({})).await;
+
+    eventually("its window", || {
+        rig.wm.home(&block(4)) == Some(right.clone())
+    })
+    .await;
+    settled(&rig, &rex).await;
+}
+
 /// What a new pane runs. The sandbox has no login shell.
 fn shell() -> Value {
     json!({"block": {
@@ -937,7 +960,7 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
 }
 
 /// Often enough each.
-const STEPS: [&str; 21] = [
+const STEPS: [&str; 24] = [
     "focus",
     "focus",
     "elsewhere",
@@ -954,6 +977,9 @@ const STEPS: [&str; 21] = [
     "quit",
     "wait",
     "away",
+    "meanwhile",
+    "meanwhile",
+    "meanwhile",
     "command",
     "command",
     "command",
@@ -1117,6 +1143,29 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
             back_up(rig).await;
             settled(rig, rex).await;
         }
+        "meanwhile" if !tabs.is_empty() => {
+            let calls = tc.draw(gs::integers::<usize>().max_value(MOST_CALLS));
+            let block = (!any.is_empty() && tc.draw(gs::booleans())).then(|| pick(&any));
+            let tab = pick(&tabs);
+            tc.note(&match &block {
+                Some(block) => format!("after {calls} calls, the user focuses {block}"),
+                None => format!("after {calls} calls, the user shows {tab}"),
+            });
+            rig.wm.interrupt(calls, move |wm| match block {
+                Some(block) if wm.home(&block).is_some_and(|tab| wm.shown() == Some(tab)) => {
+                    wm.focus(Some(&block_class(&block)));
+                }
+                Some(_) => {}
+                None => wm.show_by_hand(&tab),
+            });
+
+            // What it does isn't all of the command's doing.
+            command(tc, rig, rex, Pace::Overlapping).await;
+            if pace == Pace::Settling {
+                settled(rig, rex).await;
+                rig.wm.let_be();
+            }
+        }
         "command" => command(tc, rig, rex, pace).await,
         _ => {
             let (method, args) = draw_request(tc, &model);
@@ -1265,6 +1314,8 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
 }
 
 const MOST_STEPS: usize = 20;
+/// More than the daemon makes of the window manager for most commands.
+const MOST_CALLS: usize = 15;
 
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 fn follow(tc: &hegel::TestCase) {

@@ -25,6 +25,8 @@ use layout::{Held, Size};
 use wire::{Kind, Reader};
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
+/// How sway refuses a command whose criteria no window meets.
+const NO_MATCH: &str = "No matching node.";
 const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
 const EVENTS: [&str; 4] = ["window", "workspace", "binding", "mode"];
@@ -358,6 +360,15 @@ impl Wm for Sway {
 
     async fn give_focus(&self, address: &str) -> Result<()> {
         self.run(&format!("[con_id={address}] focus")).await
+    }
+
+    async fn focus_within(&self, _tab: &str, address: &str) -> Result<()> {
+        let focus = format!("[con_id={address} workspace=__focused__] focus");
+        match self.run(&focus).await {
+            // The focus has left the tab.
+            Err(err) if err.to_string().ends_with(NO_MATCH) => Ok(()),
+            done => done,
+        }
     }
 
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
