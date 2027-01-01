@@ -23,6 +23,13 @@ pub(super) struct Landing {
     pick: Option<String>,
 }
 
+#[cfg(test)]
+impl Landing {
+    pub(super) fn is_due(&self, block: &str) -> bool {
+        self.due.contains(block)
+    }
+}
+
 /// What to do about a tab whose windows are there.
 #[derive(Debug, PartialEq)]
 pub(in crate::daemon) enum Land {

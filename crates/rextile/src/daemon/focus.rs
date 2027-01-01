@@ -139,7 +139,8 @@ impl Daemon {
     /// A window was moved, maybe off the screen with the focus, which no event tells.
     pub(super) async fn look_again(&mut self) -> Result<()> {
         let on = self.focused_pane().await?;
-        self.accord.look_again(on.as_ref());
+        let (accord, view) = self.accord();
+        accord.moved(view, on.as_ref());
         Ok(())
     }
 
