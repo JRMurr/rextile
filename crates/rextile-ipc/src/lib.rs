@@ -94,6 +94,11 @@ pub enum Request {
     Wait(String),
     /// A pane's window has another size, which its window manager doesn't tell.
     Resized,
+    /// Answer once the daemon is at rest: it took in all that Rex and the window manager told
+    /// before this, and what it did about that is over.
+    Settle,
+    /// What the daemon waits for before it is at rest, if anything.
+    Unsettled,
 }
 
 /// A window of another program than rextile.

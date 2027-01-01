@@ -112,7 +112,14 @@ impl Daemon {
             .context("timed out")??
             .context("no request")?;
 
-        let reply = match serde_json::from_str::<Request>(&line) {
+        let request = serde_json::from_str::<Request>(&line);
+        // What only asks how things are changes nothing.
+        let asks = matches!(request, Ok(Request::Ls | Request::Settle | Request::Unsettled));
+        if !asks {
+            self.settling.took();
+        }
+
+        let reply = match request {
             Ok(Request::Subscribe) => {
                 tokio::spawn(stream_state(self.state.subscribe(), lines, write));
                 return Ok(());
@@ -155,6 +162,11 @@ impl Daemon {
                 return Ok(());
             }
             Ok(Request::Wait(block)) => return self.wait(block, lines, write).await,
+            Ok(Request::Settle) => {
+                self.settling.wait(write);
+                return Ok(());
+            }
+            Ok(Request::Unsettled) => Ok(json!(self.unsettled())),
             // Asking every pane for its ports takes a while too.
             Ok(Request::Ports) => {
                 let ports = self.ports();
@@ -243,6 +255,8 @@ impl Daemon {
             | Request::Run(_)
             | Request::RexKey
             | Request::Wait(_)
+            | Request::Settle
+            | Request::Unsettled
             | Request::Ports
             | Request::Actions => {
                 unreachable!("serve does these apart")

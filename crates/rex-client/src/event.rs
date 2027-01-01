@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::control::MARKED;
+
 /// One of a server's events, as far as rextile reads them.
 #[derive(Debug, PartialEq)]
 pub enum Event<'a> {
@@ -43,6 +45,9 @@ pub enum Event<'a> {
     },
     /// A question asked needs no answer anymore, by its call.
     AskedNoMore(&'a str),
+    /// Not Rex's: a [`crate::control::Control::mark`] came back. Every event that Rex sent before
+    /// it took the mark came before this.
+    Marked(u64),
     Other,
 }
 
@@ -89,6 +94,7 @@ impl<'a> Event<'a> {
                 prompt: &payload["prompt"],
             },
             "client_prompt_ended" => Event::AskedNoMore(payload["call_id"].as_str()?),
+            MARKED => Event::Marked(payload["mark"].as_u64()?),
             _ => return None,
         };
         Some(read)

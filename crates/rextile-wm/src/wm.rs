@@ -105,6 +105,8 @@ pub enum Event {
     BindingRan,
     /// The config was read again, which drops what [`Wm::install`] loaded.
     ConfigReloaded,
+    /// A [`Wm::mark`] came back.
+    Marked(u64),
     Other,
 }
 
@@ -214,6 +216,9 @@ pub trait Wm: Send + Sync {
     async fn set_binds(&self, binds: Binds) -> Result<()>;
 
     async fn events(&self) -> Result<Box<dyn Events>>;
+
+    /// Have an [`Event::Marked`] come among the events, after each of what happened before.
+    async fn mark(&self, mark: u64) -> Result<()>;
 }
 
 #[async_trait]

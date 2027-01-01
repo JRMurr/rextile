@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use config::Config;
@@ -60,6 +60,13 @@ enum Command {
     Watch,
     /// Print each event from now on, such as a tab coming to need you, a JSON line each.
     Events,
+    /// Wait until the daemon is at rest: it took in all that Rex and the window manager told
+    /// before this, and what it did about that is over. For scripts and tests.
+    Settle {
+        /// Give up after this many seconds, and say what the daemon waits for.
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
     /// Show a session's active tab, or a tab by ID. A minimized pane, by its layer's ID, comes back.
     Show { target: String },
     /// Hide a session's active tab, or a tab by ID.
@@ -198,6 +205,24 @@ async fn main() {
     }
 }
 
+/// Wait until the daemon is at rest, for `limit` at most.
+async fn settle(limit: Option<Duration>) -> Result<()> {
+    let settled = ipc::send(&Request::Settle);
+    let Some(limit) = limit else {
+        return settled.await.map(drop);
+    };
+    match tokio::time::timeout(limit, settled).await {
+        Ok(settled) => settled.map(drop),
+        Err(_) => {
+            let why = ipc::send(&Request::Unsettled).await?;
+            let why = why
+                .as_str()
+                .unwrap_or("it is yet to take in what it was told");
+            bail!("the daemon is not at rest: {why}");
+        }
+    }
+}
+
 async fn run(cli: Cli) -> Result<()> {
     let request = match cli.command {
         Command::Ls { json } => return print_list(ipc::send(&Request::Ls).await?, json),
@@ -206,6 +231,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Watch => return ipc::follow(&Request::Subscribe).await,
         Command::Events => return ipc::follow(&Request::Events).await,
+        Command::Settle { timeout } => return settle(timeout.map(Duration::from_secs)).await,
         Command::Show { target } => Request::Show(target),
         Command::Hide { target } => Request::Hide(target),
         Command::Toggle { target } => Request::Toggle(target),

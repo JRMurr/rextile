@@ -38,6 +38,8 @@ pub enum News {
     Asks(Value),
     /// The configured server's `hosts.list`, new or changed.
     Hosts(Vec<Listed>),
+    /// A mark came back: all that the host sent before it took the mark was told.
+    Marked(u64),
 }
 
 pub struct Up {
@@ -173,6 +175,7 @@ impl Reader {
             | Event::Call { .. }
             | Event::Asked { .. }
             | Event::AskedNoMore(_) => self.tell(News::Asks(event)),
+            Event::Marked(mark) => self.tell(News::Marked(mark)),
             Event::ViewChanged { session, revision } => {
                 let held = self.held.get(session).map(|s| s.revision);
                 if held.is_some_and(|held| revision <= held) {

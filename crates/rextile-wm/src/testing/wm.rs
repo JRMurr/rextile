@@ -812,6 +812,11 @@ impl Wm for FakeWm {
         self.state().listeners.push(listener);
         Ok(Box::new(Told(events)))
     }
+
+    async fn mark(&self, mark: u64) -> Result<()> {
+        self.state().tell(Event::Marked(mark));
+        Ok(())
+    }
 }
 
 struct Told(UnboundedReceiver<Event>);

@@ -29,7 +29,9 @@ use wire::{Kind, Reader};
 const NO_MATCH: &str = "No matching node.";
 const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
-const EVENTS: [&str; 4] = ["window", "workspace", "binding", "mode"];
+const EVENTS: [&str; 5] = ["window", "workspace", "binding", "mode", "tick"];
+/// What a tick of the daemon's own starts with, before its mark.
+const MARK: &str = "rextile mark ";
 /// The mode that is on while the user's binds are off.
 const NO_BINDS: &str = "rex-key";
 const USUAL_BINDS: &str = "default";
@@ -581,6 +583,12 @@ impl Wm for Sway {
         ensure!(outcome.success, "sway sends no events");
         Ok(Box::new(Events(messages)))
     }
+
+    async fn mark(&self, mark: u64) -> Result<()> {
+        let sent: Outcome = self.ask(Kind::SendTick, &format!("{MARK}{mark}")).await?;
+        ensure!(sent.success, "sway sends no ticks");
+        Ok(())
+    }
 }
 
 impl Node {
@@ -663,6 +671,17 @@ impl<R: AsyncRead + Send + Unpin> wm::Events for Events<R> {
     }
 }
 
+/// The mark of a tick, if it is the daemon's own.
+fn tick(payload: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Tick {
+        payload: String,
+    }
+
+    let tick: Tick = serde_json::from_str(payload).ok()?;
+    tick.payload.strip_prefix(MARK)?.parse().ok()
+}
+
 /// What an event means to the daemon. One it can't read is one it doesn't act on.
 fn event(kind: u32, payload: &str) -> Event {
     #[derive(Deserialize)]
@@ -674,6 +693,9 @@ fn event(kind: u32, payload: &str) -> Event {
         current: Option<Value>,
     }
 
+    if kind == wire::TICK_EVENT {
+        return tick(payload).map_or(Event::Other, Event::Marked);
+    }
     let Ok(told) = serde_json::from_str::<Told>(payload) else {
         return Event::Other;
     };

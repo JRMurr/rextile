@@ -161,6 +161,12 @@ impl Changes {
         self.sent.join_next().await?.ok()
     }
 
+    /// What Rex is yet to answer, or what waits for that, if anything.
+    pub(super) fn unanswered(&self) -> Option<String> {
+        let waiting = self.sent.len() + self.held.len();
+        (waiting > 0).then(|| format!("Rex is yet to answer {waiting} changes"))
+    }
+
     /// The oldest that waits for nothing by now.
     fn ready(&mut self, accord: &Accord) -> Option<(Held, Then)> {
         let ready = |(held, _): &(Held, Then)| !accord.is_changing(&held.session);

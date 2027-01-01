@@ -27,6 +27,8 @@ pub struct Host {
     pub machine: Option<String>,
     /// `None` while it is away.
     pub control: Option<Control>,
+    /// It couldn't be reached, or went away, and isn't back.
+    pub away: bool,
     /// Its sessions were read at least once since the daemon started.
     pub loaded: bool,
     /// Reads it, as its link signals.
@@ -93,6 +95,7 @@ impl Hosts {
             endpoints,
             machine: None,
             control: None,
+            away: false,
             loaded: false,
             reader,
         };
