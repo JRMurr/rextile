@@ -12,6 +12,7 @@ use tokio::net::unix::OwnedWriteHalf;
 
 use super::Daemon;
 use super::serve::answer;
+use crate::wm::Zoom;
 
 #[derive(Default)]
 pub(super) struct Settling {
@@ -32,6 +33,15 @@ struct Round {
     hosts: BTreeSet<String>,
     /// How much the daemon had taken in as they were sent.
     taken: u64,
+}
+
+/// What the window manager shows: each window's address, tab and whether it fills that, the
+/// focused window and the tabs on screen.
+#[derive(PartialEq)]
+struct Sight {
+    windows: BTreeSet<(String, Option<String>, bool)>,
+    focused: Option<String>,
+    shown: BTreeSet<String>,
 }
 
 impl Round {
@@ -105,7 +115,11 @@ impl Daemon {
             let quiet = round.taken == self.settling.taken;
             self.settling.round = None;
             if quiet && self.unsettled().is_none() {
-                return self.tell_settled(Ok(Value::Null)).await;
+                match self.looks_settled().await {
+                    Ok(true) => return self.tell_settled(Ok(Value::Null)).await,
+                    Ok(false) => self.settling.took(),
+                    Err(err) => return self.tell_settled(Err(err)).await,
+                }
             }
         }
 
@@ -116,6 +130,34 @@ impl Daemon {
         if let Err(err) = self.mark().await {
             self.tell_settled(Err(err)).await;
         }
+    }
+
+    /// Look at everything anew, as if no event had told of it, and do what that takes. Whether it
+    /// took nothing: a missed event may delay the daemon, but not leave it at rest out of line.
+    async fn looks_settled(&mut self) -> Result<bool> {
+        let before = self.sight().await?;
+        self.sync().await?;
+        self.look().await?;
+        self.zoomed().await?;
+        self.rearranged().await?;
+        // As its event would tell.
+        let focused = self.wm.focused().await?;
+        let class = focused.map(|window| window.class).unwrap_or_default();
+        self.focused(&class).await?;
+        Ok(self.unsettled().is_none() && self.sight().await? == before)
+    }
+
+    /// What the window manager shows, as far as the daemon changes it.
+    async fn sight(&self) -> Result<Sight> {
+        let windows = self.wm.windows().await?;
+        let placed = windows
+            .into_iter()
+            .map(|w| (w.address, w.hidden, w.zoom == Zoom::In));
+        Ok(Sight {
+            windows: placed.collect(),
+            focused: self.wm.focused().await?.map(|window| window.address),
+            shown: self.wm.shown_tabs().await?,
+        })
     }
 
     /// Start a round of marks.
