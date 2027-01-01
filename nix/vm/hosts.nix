@@ -224,8 +224,9 @@ pkgs.testers.runNixOSTest {
 
         # Started again while the host is away, the daemon keeps the host's window.
         machine.succeed("as-user systemctl --user restart rextile")
+        wait_for_daemon()
         wait_for(connected, "the daemon to reconnect", 30)
-        time.sleep(3 * SLOW)
+        settle()
         assert our_clients("address").get(block) == window, our_clients("address")
 
         machine.succeed("as-user systemd-run --user --unit=attic attic-server")
