@@ -14,14 +14,17 @@ mod unanswered;
 mod view;
 mod zoom;
 
-pub(super) use focus::{Focusing, follow};
+pub(super) use focus::{Focusing, Follow};
 pub(super) use landing::Land;
 pub(super) use layout::{Lay, Trees};
 pub(super) use unanswered::{Answered, Ask, Change};
 pub(super) use view::{View, Zooms};
 pub(super) use zoom::Zooming;
 
+use std::collections::BTreeMap;
+
 use focus::Focus;
+use layout::Laid;
 use unanswered::Unanswered;
 use zoom::Zoomed;
 
@@ -32,8 +35,8 @@ pub(super) struct Accord {
     zoomed: Zoomed,
     /// The block whose window the user drags now.
     pub(super) dragged: Option<String>,
-    /// The trees that the window manager was last given.
-    laid_out: Trees,
+    /// By workspace.
+    laid_out: BTreeMap<String, Laid>,
     /// The user changed a layout while the windows couldn't be compared with Rex.
     compare_later: bool,
 }
@@ -46,3 +49,6 @@ impl Accord {
         dragged.chain(self.unanswered.dropped()).cloned().collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

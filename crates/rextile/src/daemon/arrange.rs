@@ -204,7 +204,7 @@ impl Daemon {
 
     /// Undo a change that Rex didn't take: the windows were moved at once.
     async fn lay_out_again(&mut self, tab: &str) {
-        self.accord.undo_layout(tab);
+        self.accord.changed_by_hand(tab);
         self.push().await;
     }
 

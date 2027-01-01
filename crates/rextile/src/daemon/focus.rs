@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Daemon;
-use super::accord::{Answered, Focusing, follow};
+use super::accord::{Answered, Focusing, Follow};
 use super::change::{After, Then};
 use crate::model::class_block;
 
@@ -58,6 +58,13 @@ impl Daemon {
         }
     }
 
+    /// Send the focus that waits for an answer: what moves it otherwise is to come after.
+    pub(super) async fn send_waiting_focus(&mut self, session: &str) {
+        let (accord, view) = self.accord();
+        let focusing = accord.waiting_focus(view, session);
+        self.send_focus(focusing).await;
+    }
+
     /// Take in Rex's answer, and what waited for it.
     pub(super) async fn focus_told(
         &mut self,
@@ -80,7 +87,10 @@ impl Daemon {
             self.tell_block(block).await;
         }
         self.tell_owed().await?;
-        self.follow_focus().await
+        self.follow_focus().await?;
+        // It may have waited for that.
+        self.zoom().await;
+        Ok(())
     }
 
     /// Have Rex focus `block`.
@@ -97,12 +107,20 @@ impl Daemon {
         if moves.is_empty() {
             return Ok(());
         }
-        let focused = self.wm.focused().await?;
-        let Some(block) = focused.and_then(|focused| follow(moves, &focused)) else {
+        let Some(focused) = self.wm.focused().await? else {
             return Ok(());
         };
-        self.give_focus(&block).await?;
-        self.tell_focus().await
+        let (accord, view) = self.accord();
+        match accord.follow(view, moves, &focused) {
+            Follow::To(block) => {
+                self.give_focus(&block).await?;
+                self.tell_focus().await
+            }
+            Follow::Stay(focusing) => {
+                self.send_focus(focusing).await;
+                Ok(())
+            }
+        }
     }
 
     /// Focus the window of a block, which hasn't got the focus.

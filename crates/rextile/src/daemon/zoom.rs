@@ -72,8 +72,9 @@ impl Daemon {
                 block,
                 zoom,
             } = zooming;
+            self.send_waiting_focus(&session).await;
             let args = args(&session, &block, zoom);
-            let after = After::ZoomByHand(tab);
+            let after = After::ZoomByHand { tab, block };
             match self.send_change(&session, METHOD, args, after).await {
                 Ok(sent) => drop(self.follow_up(Ok(sent), Then::Log(METHOD))),
                 Err(err) => eprintln!("rextile: {METHOD}: {err:#}"),

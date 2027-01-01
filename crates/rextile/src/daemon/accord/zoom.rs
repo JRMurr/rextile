@@ -1,6 +1,6 @@
 //! A block zoomed in Rex fills its tab here, and one the user has fill it is zoomed in Rex.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Accord, View, Zooms};
 use crate::model::{Session, Window, workspace};
@@ -24,20 +24,27 @@ impl Accord {
     /// The tabs that are to be filled by another block than before, or by none. Each that is
     /// then is to be told with [`Self::filled`].
     pub(in crate::daemon) fn fills(&mut self, view: View) -> Vec<(String, Option<String>)> {
-        let wanted: BTreeMap<String, Option<String>> = view
-            .sessions
-            .tabs()
-            // A window that opens takes the focus, which ends a zoom.
-            .filter(|(_, tab)| !tab.drawn().any(|b| view.spawning.contains_key(b)))
-            .map(|(session, tab)| (workspace(&session.id, &tab.id), tab.zoomed.clone()))
-            // So does the window focused in a tab that is shown.
-            .filter(|(tab, _)| view.shown.contains(tab))
-            // The user zoomed one there, which Rex is yet to.
-            .filter(|(tab, _)| !self.unanswered.zooms(tab))
-            .collect();
-        let unanswered = &self.unanswered;
+        let mut wanted = BTreeMap::new();
+        let mut waits = BTreeSet::new();
+        for (session, tab) in view.sessions.tabs() {
+            let place = workspace(&session.id, &tab.id);
+            // A window that opens takes the focus, which ends a zoom. So does the one focused in a
+            // tab that is shown.
+            let opens = tab.drawn().any(|b| view.spawning.contains_key(b));
+            if opens || !view.shown.contains(&place) {
+                continue;
+            }
+            // The user zoomed one there, or focused another, which Rex's news may not know of.
+            if self.unanswered.zooms(&place) || !self.is_settled(session) {
+                // One the user zooms meanwhile is told from that.
+                self.zoomed.entry(place.clone()).or_default();
+                waits.insert(place);
+                continue;
+            }
+            wanted.insert(place, tab.zoomed.clone());
+        }
         self.zoomed
-            .retain(|tab, _| wanted.contains_key(tab) || unanswered.zooms(tab));
+            .retain(|tab, _| wanted.contains_key(tab) || waits.contains(tab));
 
         let mut fills = Vec::new();
         for (tab, block) in wanted {
@@ -97,12 +104,10 @@ impl Accord {
                 continue;
             };
             // Rex focuses the block either way. One restored may have lost it to another here.
+            self.focus.agree(&window.id, &block);
             match zoom {
-                Zoom::In => self.waive(&session.id),
-                Zoom::Out => {
-                    self.focus.agree(&window.id, &block);
-                    self.owe_focus();
-                }
+                Zoom::In => self.waive(),
+                Zoom::Out => self.owe_focus(),
             }
             self.zoomed.insert(tab.clone(), filling);
             zooms.push(Zooming {

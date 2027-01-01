@@ -472,6 +472,7 @@ impl Daemon {
             .get(&block)
             .map(String::as_str);
         let args = split_args(&session, &block, host, side);
+        self.send_waiting_focus(&session).await;
         self.send_change(&session, "session.new_split", args, After::Split)
             .await
     }

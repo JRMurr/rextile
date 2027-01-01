@@ -1,6 +1,6 @@
 //! What Rex was sent and is yet to answer.
 
-use super::Accord;
+use super::{Accord, Focusing};
 
 /// Which change it is, of those sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -9,12 +9,15 @@ pub(in crate::daemon) struct Change(u64);
 /// What a change is to do. Tabs are named by workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::daemon) enum Ask {
-    /// Focus this block.
-    Focus(String),
+    Focus(Focusing),
     /// Make a pane, which gets the focus.
     Split,
-    /// The user zoomed a window of this tab, or restored it.
-    Zoom(String),
+    /// Zoom this block of this tab as the user did its window, or restore it. Rex focuses it either
+    /// way.
+    Zoom {
+        tab: String,
+        block: String,
+    },
     /// The user moved or resized a window of this tab.
     Arrange(String),
     /// The user dropped this block's window, which was of this tab.
@@ -29,7 +32,7 @@ pub(in crate::daemon) enum Ask {
 
 impl Ask {
     fn moves_focus(&self) -> bool {
-        matches!(self, Self::Focus(_) | Self::Split)
+        matches!(self, Self::Focus(_) | Self::Split | Self::Zoom { .. })
     }
 }
 
@@ -37,6 +40,8 @@ struct Sent {
     change: Change,
     session: String,
     ask: Ask,
+    /// It moves the focus, and Rex hasn't answered a later one that does.
+    focuses: bool,
 }
 
 /// How an answer bears on the focus.
@@ -62,6 +67,7 @@ impl Unanswered {
         self.sent.push(Sent {
             change,
             session: session.into(),
+            focuses: ask.moves_focus(),
             ask,
         });
         change
@@ -74,7 +80,7 @@ impl Unanswered {
     /// The last that moves the focus in a session.
     fn focusing(&self, session: &str) -> Option<&Sent> {
         let mut sent = self.sent.iter().rev();
-        sent.find(|sent| sent.session == session && sent.ask.moves_focus())
+        sent.find(|sent| sent.session == session && sent.focuses)
     }
 
     /// Whether Rex is yet to answer what moves the focus in a session.
@@ -86,7 +92,7 @@ impl Unanswered {
     /// the focus.
     pub(super) fn focused(&self, session: &str) -> Option<&String> {
         match &self.focusing(session)?.ask {
-            Ask::Focus(block) => Some(block),
+            Ask::Focus(Focusing { block, .. }) | Ask::Zoom { block, .. } => Some(block),
             _ => None,
         }
     }
@@ -94,7 +100,7 @@ impl Unanswered {
     /// Whether Rex is yet to zoom what the user zoomed in a tab, or to restore it.
     pub(super) fn zooms(&self, tab: &str) -> bool {
         self.asks()
-            .any(|ask| matches!(ask, Ask::Zoom(at) if at == tab))
+            .any(|ask| matches!(ask, Ask::Zoom { tab: at, .. } if at == tab))
     }
 
     /// Whether Rex is yet to lay out a tab as the user did.
@@ -120,13 +126,8 @@ impl Unanswered {
 
     /// Rex took in those before the last that moves the focus, and may have answered them already.
     fn settle_focus(&mut self, session: &str) {
-        let here = |sent: &Sent| sent.session == session;
-        self.sent
-            .retain(|sent| !here(sent) || !matches!(sent.ask, Ask::Focus(_)));
-        for split in self.sent.iter_mut().filter(|sent| here(sent)) {
-            if split.ask == Ask::Split {
-                split.ask = Ask::Other;
-            }
+        for sent in self.sent.iter_mut().filter(|s| s.session == session) {
+            sent.focuses = false;
         }
     }
 }
@@ -134,8 +135,14 @@ impl Unanswered {
 impl Accord {
     /// Rex was sent a change.
     pub(in crate::daemon) fn sent(&mut self, session: &str, ask: Ask) -> Change {
-        if ask == Ask::Split {
-            self.waive(session);
+        match &ask {
+            // What Rex has there from here on, if nothing else moves it.
+            Ask::Focus(focusing) => self.focus.agree(&focusing.tab, &focusing.block),
+            Ask::Split => self.waive(),
+            Ask::Arrange(tab) | Ask::Rearrange(tab) | Ask::Drop { tab, .. } => {
+                self.changed_by_hand(tab);
+            }
+            _ => {}
         }
         self.unanswered.add(session, ask)
     }

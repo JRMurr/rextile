@@ -12,7 +12,8 @@ use crate::wm::Placed;
 
 #[derive(Default)]
 pub(super) struct Focus {
-    /// The block Rex had focused in each tab, by the tab's ID, as far as the windows followed.
+    /// The block Rex had focused in each tab, by the tab's ID, as far as the windows followed, or
+    /// was told to.
     agreed: BTreeMap<String, String>,
     /// What Rex last answered for each session.
     told: BTreeMap<String, Told>,
@@ -49,12 +50,13 @@ pub(in crate::daemon) struct Moved {
     now: String,
 }
 
-/// The block to focus: the focused window is the one Rex moved the focus from.
-pub(in crate::daemon) fn follow(moves: Vec<Moved>, focused: &Placed) -> Option<String> {
-    let on = class_block(&focused.class)?;
-    let from_here = |m: &Moved| focused.hidden.as_ref() == Some(&m.place) && m.was == on;
-    let to = moves.into_iter().find(from_here)?;
-    Some(to.now)
+/// What to do about where Rex moved the focus.
+#[derive(Debug, PartialEq)]
+pub(in crate::daemon) enum Follow {
+    /// Focus the window of this block.
+    To(String),
+    /// The user is elsewhere, which Rex is to be told if it is news.
+    Stay(Option<Focusing>),
 }
 
 impl Focus {
@@ -97,10 +99,25 @@ impl Accord {
         self.focus.owed
     }
 
-    /// Rex is to have the last word on the focus in a session.
-    pub(super) fn waive(&mut self, session: &str) {
+    /// Rex is to have the last word on the focus.
+    pub(super) fn waive(&mut self) {
         self.focus.owed = false;
-        self.focus.waiting.remove(session);
+    }
+
+    /// The focus that waits for an answer, to be sent before something else that moves it: Rex is
+    /// to hear of both in order.
+    pub(in crate::daemon) fn waiting_focus(
+        &mut self,
+        view: View,
+        session: &str,
+    ) -> Option<Focusing> {
+        let block = self.focus.next(session)?;
+        let (session, tab) = view.sessions.holding(&block)?;
+        Some(Focusing {
+            session: session.id.clone(),
+            tab: tab.id.clone(),
+            block,
+        })
     }
 
     /// What to tell Rex now that `on` is the focused block.
@@ -116,6 +133,8 @@ impl Accord {
         if self.focus.landings.contains_key(&tab.id) {
             return None;
         }
+        // This was a look too: once another gets the focus, that is news.
+        self.focus.seen = Some(on.clone());
         self.tell(view, on)
     }
 
@@ -147,13 +166,17 @@ impl Accord {
             tab,
             block,
         } = focusing;
-        self.focus.agree(&tab, &block);
         let told = Told {
             revision,
             tab,
             block,
         };
         self.focus.told.insert(session, told);
+    }
+
+    /// Whether what Rex told of a session is of after all it was sent that moves its focus.
+    pub(super) fn is_settled(&self, session: &Session) -> bool {
+        !self.unanswered.focuses(&session.id) && self.focus.ahead(session).is_none()
     }
 
     /// Where Rex moved the focus since to a block whose window is there. One yet to come is
@@ -170,9 +193,7 @@ impl Accord {
 
         let mut moves = Vec::new();
         for (session, tab) in view.sessions.tabs() {
-            let settled =
-                !self.unanswered.focuses(&session.id) && self.focus.ahead(session).is_none();
-            if !settled || self.focus.landings.contains_key(&tab.id) {
+            if !self.is_settled(session) || self.focus.landings.contains_key(&tab.id) {
                 continue;
             }
             let Some(now) = &tab.focused else {
@@ -193,6 +214,24 @@ impl Accord {
             }));
         }
         moves
+    }
+
+    /// Follow Rex if the focused window is the one it moved the focus from.
+    pub(in crate::daemon) fn follow(
+        &mut self,
+        view: View,
+        moves: Vec<Moved>,
+        focused: &Placed,
+    ) -> Follow {
+        let Some(on) = class_block(&focused.class) else {
+            return Follow::Stay(None);
+        };
+        let from_here = |m: &Moved| focused.hidden.as_ref() == Some(&m.place) && m.was == on;
+        match moves.into_iter().find(from_here) {
+            Some(to) => Follow::To(to.now),
+            // The user may have moved it since the last look.
+            None => Follow::Stay(self.see(view, on)),
+        }
     }
 
     /// The window of `block` has the focus, which it was given here.

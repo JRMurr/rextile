@@ -81,18 +81,24 @@ pub(super) enum After {
     /// The user moved or resized windows, and Rex is to follow.
     Relay(Relayed),
     Rearrange(Rearranging),
-    /// The user zoomed a window of this tab, or restored it.
-    ZoomByHand(String),
+    /// The user zoomed the window of this block of this tab, or restored it.
+    ZoomByHand {
+        tab: String,
+        block: String,
+    },
 }
 
 impl After {
     fn ask(&self) -> Ask {
         match self {
-            Self::Focus(focusing) => Ask::Focus(focusing.block.clone()),
+            Self::Focus(focusing) => Ask::Focus(focusing.clone()),
             Self::Split => Ask::Split,
             Self::Relay(relayed) => relayed.ask(),
             Self::Rearrange(rearranging) => rearranging.ask(),
-            Self::ZoomByHand(tab) => Ask::Zoom(tab.clone()),
+            Self::ZoomByHand { tab, block } => Ask::Zoom {
+                tab: tab.clone(),
+                block: block.clone(),
+            },
             _ => Ask::Other,
         }
     }
@@ -267,7 +273,7 @@ impl Daemon {
                 return logged(told);
             }
             After::Split => {
-                self.take_in_split(&done.host, &done.session, answered, done.answer)
+                self.take_in_focusing(&done.host, &done.session, answered, done.answer)
                     .await
             }
             After::Relay(relayed) => {
@@ -280,13 +286,10 @@ impl Daemon {
                     .await;
                 done.answer.and_then(|made| taken_in.map(|()| made))
             }
-            After::ZoomByHand(_) => {
-                // If Rex didn't take it, this undoes it.
-                let taken_in = match &done.answer {
-                    Ok(_) => self.take_in(&done.host, &done.session).await,
-                    Err(_) => self.sync().await,
-                };
-                done.answer.and_then(|made| taken_in.map(|()| made))
+            // If Rex didn't take it, this undoes it.
+            After::ZoomByHand { .. } => {
+                self.take_in_focusing(&done.host, &done.session, answered, done.answer)
+                    .await
             }
             after => {
                 self.take_in_change(&done.host, &done.session, after, done.answer)
@@ -327,7 +330,7 @@ impl Daemon {
             | After::Split
             | After::Relay(_)
             | After::Rearrange(_)
-            | After::ZoomByHand(_) => {
+            | After::ZoomByHand { .. } => {
                 unreachable!("taken in apart")
             }
             After::Nothing | After::Close => self.take_in(host, session).await?,
@@ -380,8 +383,8 @@ impl Daemon {
         Ok(answer)
     }
 
-    /// The new pane has the focus, unless the user focused another since asking for it.
-    async fn take_in_split(
+    /// The pane made or zoomed has the focus, unless the user focused another since.
+    async fn take_in_focusing(
         &mut self,
         host: &str,
         session: &str,
