@@ -212,7 +212,7 @@ pkgs.testers.runNixOSTest {
           def agree(block, what):
               wait_for(lambda: fills(block) and zoomed_in_rex() == block, what, 60)
               # What follows changes nothing.
-              settle()
+              at_rest()
               assert fills(block) and zoomed_in_rex() == block, (what, zoomed_in_rex(), client(here), client(there))
 
           # Before its windows open.
@@ -248,7 +248,7 @@ pkgs.testers.runNixOSTest {
           # The user's own fullscreen is theirs.
           focus(here)
           dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen" })')
-          settle()
+          at_rest()
           assert client(here)["fullscreen"] == 2 and not zoomed_in_rex(), client(here)
           dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen" })')
           rextile("kill zooms")
@@ -413,7 +413,7 @@ pkgs.testers.runNixOSTest {
           # From its bottom right, over the border between the tiled panes, which stays.
           drag((700, 470), (760, 520), QEMU_RIGHT_BUTTON)
           wait_for(lambda: near(in_rex(low), (228, 180, 572, 370)), "the size in Rex")
-          settle()
+          at_rest()
           assert near(window_at(low_block), in_rex(low)), window_at(low_block)
           assert rex_layout("dragged")["split"]["ratio"] == 0.5, rex_layout("dragged")
 

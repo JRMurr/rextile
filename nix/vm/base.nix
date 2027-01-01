@@ -213,7 +213,7 @@ in
                 raise AssertionError(f"timed out waiting for {what}") from missing
             time.sleep(POLL)
 
-    def settle():
+    def at_rest():
         """Until the daemon took in all that Rex and the window manager told, and did what that takes."""
         machine.succeed(f"as-user rextile settle --timeout {30 * PATIENCE}")
 

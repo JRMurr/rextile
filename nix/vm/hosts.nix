@@ -226,7 +226,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("as-user systemctl --user restart rextile")
         wait_for_daemon()
         wait_for(connected, "the daemon to reconnect", 30)
-        settle()
+        at_rest()
         assert our_clients("address").get(block) == window, our_clients("address")
 
         machine.succeed("as-user systemd-run --user --unit=attic attic-server")

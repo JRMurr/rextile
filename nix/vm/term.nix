@@ -419,7 +419,7 @@ pkgs.testers.runNixOSTest {
         old = process()
         machine.succeed("as-user systemctl --user restart rextile")
         wait_for_daemon()
-        settle()
+        at_rest()
         assert process() == old, "a restart alone replaces it"
 
         unit = machine.succeed("as-user systemctl --user cat rextile")
