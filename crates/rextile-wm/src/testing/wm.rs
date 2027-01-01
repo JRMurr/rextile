@@ -488,6 +488,16 @@ impl FakeWm {
         state.zoom(&address, zoom).expect("it is open");
     }
 
+    /// As [`Self::zoom_by_hand`], but the daemon isn't told: it took the event for something
+    /// else, or was yet to know the tab.
+    pub fn zoom_untold(&self, block: &str, zoom: Zoom) {
+        let mut state = self.state();
+        let class = block_class(block);
+        let mut windows = state.windows.iter_mut();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        window.zoom = zoom;
+    }
+
     /// The class of the window that fills a tab.
     pub fn filling(&self, tab: &str) -> Option<String> {
         let state = self.state();

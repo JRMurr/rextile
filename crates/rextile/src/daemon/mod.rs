@@ -261,6 +261,8 @@ async fn run_in(
             }
             // Published below.
             _ = daemon.forwards.changed() => {}
+            // It looks below.
+            () = daemon.settling.quiet() => daemon.settling.waited(),
             _ = tick.tick() => {
                 daemon.check_binds().await;
                 daemon.decline_late();

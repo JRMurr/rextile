@@ -3,16 +3,30 @@
 //!
 //! Both are sent a mark, which comes back after all they told before it. Once a round of marks
 //! brought nothing else in, nothing is on its way.
+//!
+//! Then the daemon looks at everything anew, as if no event had told of it: what one told too
+//! early, or not at all, is put right then, whether or not someone waits to hear of it.
 
 use std::collections::BTreeSet;
+use std::future::pending;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::Value;
 use tokio::net::unix::OwnedWriteHalf;
+use tokio::time::{Instant, sleep_until};
 
 use super::Daemon;
 use super::serve::answer;
 use crate::wm::Zoom;
+
+/// How long nothing comes in before the daemon looks by itself: not after each of many things
+/// that come in a row, as while a window is dragged.
+const QUIET: Duration = Duration::from_millis(100);
+
+/// How many looks in a row may find something to do. Past that, the daemon and something else
+/// undo each other, and it leaves the windows be until more comes in.
+const MOST_LOOKS: u32 = 8;
 
 #[derive(Default)]
 pub(super) struct Settling {
@@ -22,6 +36,12 @@ pub(super) struct Settling {
     marks: u64,
     /// How much the daemon took in so far, besides marks.
     taken: u64,
+    /// When it is to look by itself, after that.
+    due: Option<Instant>,
+    /// How much it had taken in as it last came to rest.
+    rested: Option<u64>,
+    /// The looks in a row that found something to do.
+    looks: u32,
 }
 
 /// Marks sent, and not all back.
@@ -54,6 +74,21 @@ impl Settling {
     /// The daemon took something in that it may act on.
     pub(super) fn took(&mut self) {
         self.taken += 1;
+        self.due = Some(Instant::now() + QUIET);
+    }
+
+    /// Ends once the daemon is to look by itself: nobody waits for it, so there is no hurry.
+    pub(super) async fn quiet(&self) {
+        let idle = self.waiting.is_empty() && self.round.is_none() && !self.is_rested();
+        match self.due.filter(|_| idle) {
+            Some(at) => sleep_until(at).await,
+            None => pending().await,
+        }
+    }
+
+    /// It was quiet for long enough.
+    pub(super) fn waited(&mut self) {
+        self.due = None;
     }
 
     /// Tell `client` once the daemon is at rest, as of now.
@@ -61,6 +96,16 @@ impl Settling {
         self.waiting.push(client);
         // A round under way started before this was asked.
         self.round = None;
+        self.rested = None;
+    }
+
+    fn is_rested(&self) -> bool {
+        self.rested == Some(self.taken)
+    }
+
+    fn rests(&mut self) {
+        self.rested = Some(self.taken);
+        self.looks = 0;
     }
 
     pub(super) fn wm_marked(&mut self, mark: u64) {
@@ -95,11 +140,10 @@ impl Daemon {
         (closing > 0).then(|| format!("{closing} windows are yet to close"))
     }
 
-    /// Answer those who wait for the daemon to be at rest, if it is. To be run whenever it took
-    /// something in.
+    /// Come to rest, if nothing is on its way, and tell those who wait for that. To be run
+    /// whenever the daemon took something in.
     pub(super) async fn rest(&mut self) {
-        if self.settling.waiting.is_empty() {
-            self.settling.round = None;
+        if self.settling.is_rested() {
             return;
         }
 
@@ -117,7 +161,14 @@ impl Daemon {
             if quiet && self.unsettled().is_none() {
                 match self.looks_settled().await {
                     Ok(true) => return self.tell_settled(Ok(Value::Null)).await,
-                    Ok(false) => self.settling.took(),
+                    Ok(false) if self.settling.looks < MOST_LOOKS => {
+                        self.settling.looks += 1;
+                        self.settling.took();
+                    }
+                    Ok(false) => {
+                        let restless = anyhow::anyhow!("the windows don't come to rest");
+                        return self.tell_settled(Err(restless)).await;
+                    }
                     Err(err) => return self.tell_settled(Err(err)).await,
                 }
             }
@@ -125,6 +176,10 @@ impl Daemon {
 
         // Whatever ends the wait is taken in, which leads here again.
         if self.unsettled().is_some() {
+            return;
+        }
+        // It looks once it was quiet for a while.
+        if self.settling.waiting.is_empty() && self.settling.due.is_some() {
             return;
         }
         if let Err(err) = self.mark().await {
@@ -185,8 +240,13 @@ impl Daemon {
         Ok(())
     }
 
+    /// The daemon is at rest, or can't get there.
     async fn tell_settled(&mut self, settled: Result<Value>) {
+        self.settling.rests();
         let why = settled.as_ref().err().map(|err| format!("{err:#}"));
+        if let Some(why) = &why {
+            eprintln!("rextile: {why}");
+        }
         for mut client in std::mem::take(&mut self.settling.waiting) {
             let settled = match &why {
                 Some(why) => Err(anyhow::anyhow!("{why}")),

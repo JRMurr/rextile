@@ -1674,6 +1674,18 @@ async fn a_zoom_that_rex_refuses_is_undone() {
     fills(&rig, &rexs, None).await;
 }
 
+/// Once it is quiet, the daemon looks at everything anew.
+#[tokio::test]
+async fn a_zoom_that_no_event_told_of_reaches_rex() {
+    let (rig, rexs) = zooming("zoom-untold", None).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    fills(&rig, &rexs, None).await;
+
+    rig.wm.zoom_untold(BLOCK, Zoom::In);
+    rig.wm.tell(Event::Other);
+    fills(&rig, &rexs, Some(BLOCK)).await;
+}
+
 /// Rex zooms it only once the action is over.
 #[test]
 fn a_pane_zoomed_by_hand_during_an_action_stays_so() {
