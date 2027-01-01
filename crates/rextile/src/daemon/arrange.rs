@@ -7,7 +7,8 @@ use rex_client::control::unless_lost;
 use serde_json::{Value, json};
 
 use super::Daemon;
-use super::change::{After, Then, remove_one};
+use super::accord::Ask;
+use super::change::{After, Then};
 use crate::changes::changes;
 use crate::model::{Direction, Half, Intent, Tree, block_class, workspace};
 use crate::wm::{Placed, Rearranged};
@@ -88,6 +89,19 @@ pub(super) struct Relayed {
     manner: Manner,
 }
 
+impl Relayed {
+    pub(super) fn ask(&self) -> Ask {
+        let tab = self.tab.clone();
+        match self.manner {
+            Manner::InPlace => Ask::Arrange(tab),
+            Manner::Dropped => Ask::Drop {
+                tab,
+                block: self.intent.blocks()[0].into(),
+            },
+        }
+    }
+}
+
 /// A tab that the user laid out anew.
 #[derive(Clone)]
 pub(super) struct Rearranging {
@@ -99,12 +113,17 @@ pub(super) struct Rearranging {
     left: VecDeque<Intent>,
 }
 
+impl Rearranging {
+    pub(super) fn ask(&self) -> Ask {
+        Ask::Rearrange(self.tab.clone())
+    }
+}
+
 impl Daemon {
     /// Read what the user changed where the window manager doesn't tell it, and have Rex follow.
     pub(super) async fn rearranged(&mut self) -> Result<()> {
         // What it would be compared with is yet to change.
-        if self.changes.rearranging.due > 0 {
-            self.changes.rearranging.again = true;
+        if !self.accord.compares() {
             return Ok(());
         }
         for Rearranged { tab, was, now } in self.wm.rearranged().await? {
@@ -136,8 +155,6 @@ impl Daemon {
         let after = After::Rearrange(rearranging.clone());
         match self.send_change(&session, method, args, after).await {
             Ok(sent) => {
-                self.changes.rearranging.due += 1;
-                self.changes.laid_out.push(rearranging.tab);
                 self.follow_up(Ok(sent), Then::Log(method));
                 Ok(())
             }
@@ -155,8 +172,6 @@ impl Daemon {
         rearranging: Rearranging,
         taken: Taken,
     ) -> Result<()> {
-        self.changes.rearranging.due -= 1;
-        remove_one(&mut self.changes.laid_out, &rearranging.tab);
         let done = match taken {
             Taken::Yes => self.rearrange(rearranging).await,
             Taken::No => {
@@ -165,8 +180,7 @@ impl Daemon {
             }
         };
 
-        let rearrangements = &mut self.changes.rearranging;
-        if rearrangements.due == 0 && std::mem::take(&mut rearrangements.again) {
+        if self.accord.compares_again() {
             self.rearranged().await?;
         }
         done
@@ -182,18 +196,15 @@ impl Daemon {
             ..
         } = rearranging;
         self.refresh(&host, &session).await?;
-        // Laid out so already, unless Rex made something else of it. The user may be moving on:
-        // sizing the windows again would fight them.
-        if self.trees().get(&tab) == Some(&Some(now.clone())) {
-            self.pushed.insert(tab, Some(now));
-        }
+        let rex = self.trees();
+        self.accord.laid_by_hand(&rex, tab, now);
         self.push().await;
         Ok(())
     }
 
     /// Undo a change that Rex didn't take: the windows were moved at once.
     async fn lay_out_again(&mut self, tab: &str) {
-        self.pushed.remove(tab);
+        self.accord.changed_by_hand(tab);
         self.push().await;
     }
 
@@ -207,7 +218,10 @@ impl Daemon {
         let class = block_class(block);
         let away = |w: &&Placed| w.class == class && w.hidden.as_ref() != Some(&home);
         match windows.iter().find(away) {
-            Some(window) => self.wm.move_to(&window.address, &home).await,
+            Some(window) => {
+                self.wm.move_to(&window.address, &home).await?;
+                self.look_again().await
+            }
             None => Ok(()),
         }
     }
@@ -224,9 +238,6 @@ impl Daemon {
     /// Have Rex make a change that the user made in the window manager.
     pub(super) async fn relay(&mut self, intent: Intent, manner: Manner) -> Result<()> {
         let block = intent.blocks()[0].to_string();
-        if manner == Manner::Dropped {
-            self.changes.dropped.push(block.clone());
-        }
         let Some((session, tab)) = self.sessions.holding(&block) else {
             return self.settle(&intent, manner).await;
         };
@@ -241,7 +252,6 @@ impl Daemon {
         let after = After::Relay(relayed());
         match self.send_change(&session, method, args, after).await {
             Ok(sent) => {
-                self.changes.laid_out.push(tab);
                 self.follow_up(Ok(sent), Then::Log(method));
                 Ok(())
             }
@@ -255,7 +265,6 @@ impl Daemon {
     /// Rex answered a change that the user made in the window manager. It sends the new tree by
     /// itself, maybe before this.
     pub(super) async fn relayed(&mut self, relayed: Relayed, taken: Taken) -> Result<()> {
-        remove_one(&mut self.changes.laid_out, &relayed.tab);
         if taken == Taken::No {
             return self.undo_relayed(relayed).await;
         }
@@ -274,9 +283,8 @@ impl Daemon {
         if manner == Manner::InPlace {
             return Ok(());
         }
-        remove_one(&mut self.changes.dropped, intent.blocks()[0]);
         unless_lost(self.reread(intent).await)?;
-        self.focus.owe();
+        self.accord.owe_focus();
         self.sync().await
     }
 }

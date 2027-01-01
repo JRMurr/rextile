@@ -1,6 +1,7 @@
 //! The daemon: keeps one window per placed Rex block, places them as Rex lays them out, and serves
 //! the CLI.
 
+mod accord;
 mod arrange;
 mod calls;
 mod change;
@@ -40,17 +41,17 @@ use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 
-use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
+use crate::model::{LOCAL, PROMPT_CLASS, Session, block_class, class_block, workspace};
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use accord::{Accord, Lay, Trees, View};
 use arrange::Manner;
 use calls::CallOn;
 use change::Changes;
 use client_actions::Finished;
 use endings::Endings;
 use float::{Floated, Left};
-use focus::Focus;
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use landing::Bare;
@@ -90,8 +91,6 @@ struct Daemon {
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
     floated: Floated,
-    /// The block whose window the user drags now.
-    held: Option<String>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
     /// Blocks whose program ran since their tab was last shown, or whose pane kept ending. A
@@ -118,13 +117,7 @@ struct Daemon {
     last: Last,
     /// The host of each block closed and not brought back, the newest last.
     closed: Vec<String>,
-    /// The tree the window manager was last given for each tab, by workspace; `None` where it
-    /// had nothing to lay out.
-    pushed: BTreeMap<String, Option<Tree>>,
-    /// The block that Rex and the window manager last agreed fills each tab on screen, by
-    /// workspace. A tab with windows yet to open is left out.
-    zooms: BTreeMap<String, Option<String>>,
-    focus: Focus,
+    accord: Accord,
     changes: Changes,
     bare: Option<Bare>,
     notifier: Notifier,
@@ -199,13 +192,10 @@ async fn run_in(
         picker,
         last,
         closed: Vec::new(),
-        pushed: BTreeMap::new(),
-        zooms: BTreeMap::new(),
-        focus: Focus::default(),
+        accord: Accord::default(),
         changes: Changes::default(),
         bare: None,
         notifier,
-        held: None,
     };
     daemon.check_binds().await;
     daemon.install().await?;
@@ -234,7 +224,6 @@ async fn run_in(
             }
             Some(finished) = runs.recv() => daemon.finish(finished).await,
             Some(led) = leads.recv() => daemon.led(led).await,
-            Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
             Some(done) = daemon.changes.next() => daemon.changed(done).await,
             Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
@@ -252,6 +241,18 @@ async fn run_in(
 }
 
 impl Daemon {
+    fn view(&self) -> View<'_> {
+        let (sessions, windows) = (&self.sessions, &self.windows);
+        View::new(sessions, windows, &self.spawning, &self.shown, &*self.wm)
+    }
+
+    /// The rules, with what they go by.
+    fn accord(&mut self) -> (&mut Accord, View<'_>) {
+        let (sessions, windows) = (&self.sessions, &self.windows);
+        let view = View::new(sessions, windows, &self.spawning, &self.shown, &*self.wm);
+        (&mut self.accord, view)
+    }
+
     /// The connection to a host; a [`Lost`] error while it is away.
     fn rex(&self, host: &str) -> Result<&Control> {
         let host = self.hosts.hosts.get(host).ok_or(Lost)?;
@@ -286,7 +287,8 @@ impl Daemon {
         match news {
             News::Up(up) => {
                 self.up(host, up);
-                self.forget_focus(host);
+                let (accord, view) = self.accord();
+                accord.forget_focus(view, host);
                 self.sync().await?;
                 self.look().await?;
                 self.tell_focus().await?;
@@ -564,22 +566,22 @@ impl Daemon {
             }
             Event::BindingRan => return self.rearranged().await,
             Event::PaneHeld { block } => {
-                self.held = Some(block);
+                self.accord.dragged = Some(block);
                 return Ok(());
             }
             Event::PaneDropped { block } => {
-                self.held = None;
+                self.accord.dragged = None;
                 self.send_home(&block).await?;
             }
             Event::Arranged(intent) => {
-                let manner = match self.held.take() {
+                let manner = match self.accord.dragged.take() {
                     Some(_) => Manner::Dropped,
                     None => Manner::InPlace,
                 };
                 return self.relay(intent, manner).await;
             }
             Event::FloatDropped { block } => {
-                self.held = None;
+                self.accord.dragged = None;
                 if self.dropped(&block).await? == Left::Inside {
                     return Ok(());
                 }
@@ -587,7 +589,10 @@ impl Daemon {
             // One that is dragged keeps the focus.
             Event::WindowFocused { class } => {
                 self.focused(&class).await?;
-                let held = self.held.take_if(|held| block_class(held) != class);
+                let held = self
+                    .accord
+                    .dragged
+                    .take_if(|held| block_class(held) != class);
                 if held.is_none() {
                     return Ok(());
                 }
@@ -602,7 +607,7 @@ impl Daemon {
                 }
                 // On an empty workspace, no window is told to have the focus.
                 if self.wm.focused().await?.is_none() {
-                    self.focus.seen = None;
+                    self.accord.look_again(None);
                 }
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.sessions.at(n).is_some()) {
@@ -649,9 +654,8 @@ impl Daemon {
         } else {
             Known::Partly
         };
-        let laid_out = self.pushed.keys().cloned().collect();
-        let held = self.held.iter().chain(&self.changes.dropped);
-        let held: Vec<String> = held.cloned().collect();
+        let laid_out = self.accord.laid_out();
+        let held = self.accord.staying();
         let actions = plan(&World {
             sessions: &sessions,
             laid_out: &laid_out,
@@ -743,7 +747,7 @@ impl Daemon {
 
     async fn install(&mut self) -> Result<()> {
         self.wm.install().await?;
-        self.pushed.clear();
+        self.accord.forget_layouts();
         Ok(())
     }
 
@@ -757,37 +761,21 @@ impl Daemon {
 
     /// Give the window manager each tab's tree, where it changed.
     async fn push(&mut self) {
-        let wanted = self.trees();
-        let gone: Vec<String> = self
-            .pushed
-            .keys()
-            .filter(|tab| !wanted.contains_key(*tab))
-            .cloned()
-            .collect();
-
-        for tab in gone {
-            match self.wm.forget(&tab).await {
-                Ok(()) => drop(self.pushed.remove(&tab)),
-                Err(err) => eprintln!("rextile: {err:#}"),
-            }
-        }
-        for (tab, tree) in wanted {
-            if self.pushed.get(&tab) == Some(&tree) || self.changes.laid_out.contains(&tab) {
-                continue;
-            }
-            let arranged = match &tree {
-                Some(tree) => self.wm.arrange(&tab, tree).await,
-                None => Ok(()),
+        for lay in self.accord.lays(self.trees()) {
+            let done = match &lay {
+                Lay::Forget(tab) => self.wm.forget(tab).await,
+                Lay::Out(tab, Some(tree)) => self.wm.arrange(tab, tree).await,
+                Lay::Out(_, None) => Ok(()),
             };
-            match arranged {
-                Ok(()) => drop(self.pushed.insert(tab, tree)),
+            match done {
+                Ok(()) => self.accord.laid(lay),
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
         }
     }
 
     /// Each tab's split tree, as far as the window manager can lay it out, by workspace.
-    fn trees(&self) -> BTreeMap<String, Option<Tree>> {
+    fn trees(&self) -> Trees {
         let mut open: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
         for window in &self.windows {
             let (Some(tab), Some(block)) = (&window.hidden, class_block(&window.class)) else {
@@ -817,7 +805,10 @@ impl Daemon {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
             Action::Close { address } => self.wm.close(&address).await?,
-            Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
+            Action::Move { address, workspace } => {
+                self.wm.move_to(&address, &workspace).await?;
+                self.look_again().await?;
+            }
             Action::Release { address } => self.wm.release(&address).await?,
         }
         Ok(())
@@ -847,7 +838,8 @@ impl Daemon {
             at: Instant::now(),
             command,
         };
-        self.land_new(&pane.workspace, &pane.block);
+        let (accord, view) = self.accord();
+        accord.opens(view, &pane.workspace, &pane.block);
         self.spawning.insert(pane.block, spawn);
         Ok(())
     }

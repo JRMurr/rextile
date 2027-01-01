@@ -28,6 +28,6 @@ pkgs.testers.runNixOSTest {
     ran = machine.succeed(
         "for tests in ${wmTests}/tests/*; do as-user env HEGEL_TEST_CASES=60 $tests --ignored --test-threads=1 hypr:: 2>&1 || exit 1; done"
     )
-    assert "3 passed" in ran, ran
+    assert "4 passed" in ran, ran
   '';
 }

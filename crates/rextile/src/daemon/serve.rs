@@ -472,15 +472,9 @@ impl Daemon {
             .get(&block)
             .map(String::as_str);
         let args = split_args(&session, &block, host, side);
-        let change = self.focus.supersede(&session);
-        let sent = self
-            .send_change(&session, "session.new_split", args, After::Split(change))
-            .await;
-        if sent.is_err() {
-            // No answer will come.
-            self.focus.answered(&session, change);
-        }
-        sent
+        self.send_waiting_focus(&session).await;
+        self.send_change(&session, "session.new_split", args, After::Split)
+            .await
     }
 
     /// Move the focused window to its block's tab, and show the tab.

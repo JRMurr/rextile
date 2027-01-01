@@ -2,7 +2,7 @@
 //! may take long over it: it runs these one at a time, and an action among them. So the daemon goes
 //! on, and takes in the outcome once Rex answers.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
 
 use anyhow::{Context, Result};
@@ -13,12 +13,12 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::Daemon;
+use super::accord::{Accord, Answered, Ask, Change, Focusing};
 use super::arrange::{Rearranging, Relayed, Taken};
 use super::client_actions::Queue;
-use super::focus::Change;
 use super::landing::MENU_CLOSES;
 use super::serve::answer;
+use super::{Daemon, logged};
 use crate::model::{Intent, workspace};
 
 /// How a command went, or what it waits for.
@@ -56,7 +56,9 @@ pub(super) struct Sent {
 /// What is to be done once Rex made a change, besides reading its session.
 pub(super) enum After {
     Nothing,
-    Split(Change),
+    /// The user focused this.
+    Focus(Focusing),
+    Split,
     Close,
     /// How to tile the block again.
     Float(String, Option<Intent>),
@@ -79,8 +81,27 @@ pub(super) enum After {
     /// The user moved or resized windows, and Rex is to follow.
     Relay(Relayed),
     Rearrange(Rearranging),
-    /// The user zoomed a window of this tab, or restored it.
-    ZoomByHand(String),
+    /// The user zoomed the window of this block of this tab, or restored it.
+    ZoomByHand {
+        tab: String,
+        block: String,
+    },
+}
+
+impl After {
+    fn ask(&self) -> Ask {
+        match self {
+            Self::Focus(focusing) => Ask::Focus(focusing.clone()),
+            Self::Split => Ask::Split,
+            Self::Relay(relayed) => relayed.ask(),
+            Self::Rearrange(rearranging) => rearranging.ask(),
+            Self::ZoomByHand { tab, block } => Ask::Zoom {
+                tab: tab.clone(),
+                block: block.clone(),
+            },
+            _ => Ask::Other,
+        }
+    }
 }
 
 /// A tab to show, by workspace.
@@ -106,6 +127,7 @@ pub(super) enum Then {
 }
 
 pub(super) struct Done {
+    change: Change,
     host: String,
     session: String,
     after: After,
@@ -129,34 +151,8 @@ struct NewWindow {
 #[derive(Default)]
 pub(super) struct Changes {
     sent: JoinSet<Done>,
-    /// How many there are of each session.
-    due: BTreeMap<String, usize>,
     /// What waits for those, the oldest first.
     held: VecDeque<(Held, Then)>,
-    /// The blocks whose window the user dropped where Rex is yet to have them: they are to stay.
-    pub(super) dropped: Vec<String>,
-    /// The tabs in which the user zoomed or restored a window, by workspace, which Rex is yet to.
-    pub(super) zoomed: Vec<String>,
-    /// The tabs that the user laid out anew, by workspace, once for each change of it that Rex is
-    /// yet to make. They aren't laid out by what Rex has until then.
-    pub(super) laid_out: Vec<String>,
-    pub(super) rearranging: Rearrangements,
-}
-
-/// Those that only the windows told of, which are compared with what Rex has.
-#[derive(Default)]
-pub(super) struct Rearrangements {
-    /// How many changes Rex is yet to answer.
-    pub due: usize,
-    /// The user may have changed more since.
-    pub again: bool,
-}
-
-/// Remove one of those equal to `item`.
-pub(super) fn remove_one(from: &mut Vec<String>, item: &str) {
-    if let Some(at) = from.iter().position(|i| i == item) {
-        from.remove(at);
-    }
 }
 
 impl Changes {
@@ -165,23 +161,9 @@ impl Changes {
         self.sent.join_next().await?.ok()
     }
 
-    fn is_due(&self, session: &str) -> bool {
-        self.due.contains_key(session)
-    }
-
-    fn answered(&mut self, session: &str) {
-        let Some(due) = self.due.get_mut(session) else {
-            return;
-        };
-        *due -= 1;
-        if *due == 0 {
-            self.due.remove(session);
-        }
-    }
-
     /// The oldest that waits for nothing by now.
-    fn ready(&mut self) -> Option<(Held, Then)> {
-        let ready = |(held, _): &(Held, Then)| !self.due.contains_key(&held.session);
+    fn ready(&mut self, accord: &Accord) -> Option<(Held, Then)> {
+        let ready = |(held, _): &(Held, Then)| !accord.is_changing(&held.session);
         let at = self.held.iter().position(ready)?;
         self.held.remove(at)
     }
@@ -220,7 +202,7 @@ impl Daemon {
 
     /// Run a command that goes by how its session is, or have it wait for that.
     pub(super) async fn toggle(&mut self, session: String, toggle: Toggle) -> Result<Outcome> {
-        if self.changes.is_due(&session) {
+        if self.accord.is_changing(&session) {
             return Ok(Outcome::Held(Held { session, toggle }));
         }
         match toggle {
@@ -254,9 +236,10 @@ impl Daemon {
             Ok(Outcome::Sent(sent)) => sent,
         };
 
-        *self.changes.due.entry(sent.session.clone()).or_default() += 1;
+        let change = self.accord.sent(&sent.session, sent.after.ask());
         self.changes.sent.spawn(async move {
             Done {
+                change,
                 host: sent.host,
                 session: sent.session,
                 after: sent.after,
@@ -283,10 +266,14 @@ impl Daemon {
 
     /// Take in what Rex answered, and run what waited for that.
     pub(super) async fn changed(&mut self, done: Done) {
-        self.changes.answered(&done.session);
+        let answered = self.accord.answered(done.change);
         let made = match done.after {
-            After::Split(change) => {
-                self.take_in_split(&done.host, &done.session, change, done.answer)
+            After::Focus(focusing) => {
+                let told = self.focus_told(answered, focusing, done.answer).await;
+                return logged(told);
+            }
+            After::Split => {
+                self.take_in_focusing(&done.host, &done.session, answered, done.answer)
                     .await
             }
             After::Relay(relayed) => {
@@ -299,14 +286,10 @@ impl Daemon {
                     .await;
                 done.answer.and_then(|made| taken_in.map(|()| made))
             }
-            After::ZoomByHand(tab) => {
-                remove_one(&mut self.changes.zoomed, &tab);
-                // If Rex didn't take it, this undoes it.
-                let taken_in = match &done.answer {
-                    Ok(_) => self.take_in(&done.host, &done.session).await,
-                    Err(_) => self.sync().await,
-                };
-                done.answer.and_then(|made| taken_in.map(|()| made))
+            // If Rex didn't take it, this undoes it.
+            After::ZoomByHand { .. } => {
+                self.take_in_focusing(&done.host, &done.session, answered, done.answer)
+                    .await
             }
             after => {
                 self.take_in_change(&done.host, &done.session, after, done.answer)
@@ -315,7 +298,7 @@ impl Daemon {
         };
         self.end(made, done.then).await;
 
-        while let Some((held, then)) = self.changes.ready() {
+        while let Some((held, then)) = self.changes.ready(&self.accord) {
             let outcome = self.toggle(held.session, held.toggle).await;
             if let Some((made, then)) = self.follow_up(outcome, then) {
                 self.end(made, then).await;
@@ -343,7 +326,11 @@ impl Daemon {
         };
 
         match after {
-            After::Split(_) | After::Relay(_) | After::Rearrange(_) | After::ZoomByHand(_) => {
+            After::Focus(_)
+            | After::Split
+            | After::Relay(_)
+            | After::Rearrange(_)
+            | After::ZoomByHand { .. } => {
                 unreachable!("taken in apart")
             }
             After::Nothing | After::Close => self.take_in(host, session).await?,
@@ -396,24 +383,22 @@ impl Daemon {
         Ok(answer)
     }
 
-    /// The new pane has the focus, unless the user focused another since asking for it.
-    async fn take_in_split(
+    /// The pane made or zoomed has the focus, unless the user focused another since.
+    async fn take_in_focusing(
         &mut self,
         host: &str,
         session: &str,
-        change: Change,
+        answered: Answered,
         answer: Result<Value>,
     ) -> Result<Value> {
         // First, or the focus would be compared with where Rex had it before.
-        let read = self.refresh(host, session).await;
-        let waiting = self.focus.answered(session, change);
-        unless_lost(read)?;
+        unless_lost(self.refresh(host, session).await)?;
 
-        match waiting {
-            Some(block) => self.tell_block(block).await?,
+        match answered {
+            Answered::Last(Some(block)) => self.tell_block(block).await,
             // It superseded what the user focused before.
-            None if answer.is_err() => self.tell_focus().await?,
-            None => {}
+            _ if answer.is_err() => self.tell_focus().await?,
+            _ => {}
         }
         self.sync().await?;
         answer

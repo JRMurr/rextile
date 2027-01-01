@@ -2,7 +2,6 @@
 //! changes in them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, ensure};
@@ -80,7 +79,7 @@ struct State {
     focused: Option<String>,
     /// The addresses of windows, the one focused last at the end.
     used: Vec<String>,
-    /// The addresses of windows that never had the focus.
+    /// The addresses of windows that never had the focus, or that Hyprland forgot had it.
     fresh: BTreeSet<String>,
     /// The fresh window that got the focus last, unless one that had it before did since.
     guessed: Option<String>,
@@ -172,9 +171,23 @@ impl State {
             self.focus(Some(&address));
             return;
         }
-        // It is the last to get it.
-        self.fresh.insert(address.clone());
-        self.used.insert(0, address);
+        self.unused(address);
+    }
+
+    /// The window is the last to get the focus in its tab, as if it never had it.
+    fn unused(&mut self, address: String) {
+        self.used.retain(|a| *a != address);
+        self.used.insert(0, address.clone());
+        self.fresh.insert(address);
+    }
+
+    /// Hyprland forgets that a window had the focus once it moves without it.
+    fn forget_focus(&mut self, address: &str) {
+        let focused = |w: &Placed| Some(&w.class) == self.focused.as_ref();
+        let moved = self.windows.iter().find(|w| w.address == address);
+        if self.like == Like::Hyprland && !moved.is_some_and(focused) {
+            self.unused(address.into());
+        }
     }
 
     fn remove(&mut self, address: &str) -> Result<()> {
@@ -246,11 +259,9 @@ impl FakeWm {
         self.0.lock().expect("no panic holds it")
     }
 
-    /// The state, for a call through [`Wm`].
-    #[track_caller]
-    fn called(&self) -> MutexGuard<'_, State> {
-        let caller = Location::caller();
-        super::log(|| format!("window manager call at {caller}"));
+    /// The state, for a call of this method of [`Wm`].
+    fn called(&self, method: &str) -> MutexGuard<'_, State> {
+        super::log(|| format!("window manager call: {method}"));
         let mut state = self.state();
         let due = state.interruption.take_if(|(calls, _)| *calls == 0);
         if let Some((calls, _)) = &mut state.interruption {
@@ -302,9 +313,7 @@ impl FakeWm {
             return;
         }
         if let Some(guessed) = state.guessed.take() {
-            state.used.retain(|a| *a != guessed);
-            state.used.insert(0, guessed.clone());
-            state.fresh.insert(guessed);
+            state.unused(guessed);
         }
         let mut windows = state.windows.iter();
         let picked = windows.find(|w| w.class == class).expect("it is open");
@@ -581,23 +590,23 @@ impl FakeWm {
 #[async_trait]
 impl Wm for FakeWm {
     async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("arrange");
         state.arranged.push((tab.into(), tree.clone()));
         state.pass_over(tab);
         Ok(())
     }
 
     async fn rearranged(&self) -> Result<Vec<Rearranged>> {
-        Ok(std::mem::take(&mut self.called().rearranged))
+        Ok(std::mem::take(&mut self.called("rearranged").rearranged))
     }
 
     async fn forget(&self, _tab: &str) -> Result<()> {
-        self.called().forgotten += 1;
+        self.called("forget").forgotten += 1;
         Ok(())
     }
 
     async fn exec(&self, command: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("exec");
         if state.fatal.as_deref() != Some(command) {
             return Ok(());
         }
@@ -606,7 +615,7 @@ impl Wm for FakeWm {
     }
 
     async fn spawn(&self, _command: &str, class: &str, tab: &str, _manner: Manner) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("spawn");
         state.spawned.push(class.into());
         let coming = Coming {
             class: class.into(),
@@ -620,7 +629,7 @@ impl Wm for FakeWm {
     }
 
     async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("float");
         state.window(address)?;
         state.floated += 1;
         state.floating.insert(address.into(), area);
@@ -631,12 +640,12 @@ impl Wm for FakeWm {
     }
 
     async fn moved(&self, address: &str, area: Area) -> Result<Option<Area>> {
-        let is = self.called().floating.get(address).copied();
+        let is = self.called("moved").floating.get(address).copied();
         Ok(is.filter(|is| *is != area))
     }
 
     async fn tile(&self, address: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("tile");
         ensure!(
             state.floating.remove(address).is_some(),
             "{address} is tiled"
@@ -646,7 +655,7 @@ impl Wm for FakeWm {
     }
 
     async fn stack(&self, _tab: &str, addresses: &[String]) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("stack");
         state.stack.retain(|a| !addresses.contains(a));
         state.stack.extend_from_slice(addresses);
         Ok(())
@@ -657,18 +666,18 @@ impl Wm for FakeWm {
     }
 
     async fn zoom(&self, address: &str, zoom: Zoom) -> Result<()> {
-        self.called().zoom(address, zoom)
+        self.called("zoom").zoom(address, zoom)
     }
 
     async fn give_focus(&self, address: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("give_focus");
         state.window(address)?;
         state.focus(Some(address));
         Ok(())
     }
 
     async fn focus_within(&self, tab: &str, address: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("focus_within");
         let mut windows = state.windows.iter();
         let on = windows.find(|w| Some(&w.class) == state.focused.as_ref());
         if on.is_some_and(|w| w.hidden.as_deref() == Some(tab)) {
@@ -679,7 +688,7 @@ impl Wm for FakeWm {
     }
 
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("popup");
         state.popups.push(command.into());
         state.opened += 1;
         let address = state.opened.to_string();
@@ -700,12 +709,12 @@ impl Wm for FakeWm {
     }
 
     async fn show(&self, tab: &str) -> Result<()> {
-        self.called().show(tab);
+        self.called("show").show(tab);
         Ok(())
     }
 
     async fn hide(&self, tab: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("hide");
         if state.shown.as_deref() == Some(tab) {
             state.hide();
         }
@@ -713,10 +722,12 @@ impl Wm for FakeWm {
     }
 
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("move_to");
         let window = state.window(address)?;
-        window.hidden = Some(tab.into());
         let class = window.class.clone();
+        if window.hidden.replace(tab.into()).as_deref() != Some(tab) {
+            state.forget_focus(address);
+        }
         if state.focused == Some(class) && state.shown.as_deref() != Some(tab) {
             state.refocus();
         }
@@ -731,12 +742,13 @@ impl Wm for FakeWm {
     }
 
     async fn release(&self, address: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("release");
         let window = state.window(address)?;
         if window.hidden.take().is_none() {
             return Ok(());
         }
         let class = window.class.clone();
+        state.forget_focus(address);
         if state.focused == Some(class) && state.shown.is_some() {
             state.refocus();
         }
@@ -747,7 +759,7 @@ impl Wm for FakeWm {
     }
 
     async fn close(&self, address: &str) -> Result<()> {
-        let mut state = self.called();
+        let mut state = self.called("close");
         if state.speed == Speed::Prompt {
             return state.remove(address);
         }
@@ -759,11 +771,11 @@ impl Wm for FakeWm {
     }
 
     async fn windows(&self) -> Result<Vec<Placed>> {
-        Ok(self.called().windows.clone())
+        Ok(self.called("windows").windows.clone())
     }
 
     async fn focused(&self) -> Result<Option<Placed>> {
-        let state = self.called();
+        let state = self.called("focused");
         let mut windows = state.windows.iter();
         Ok(windows
             .find(|w| Some(&w.class) == state.focused.as_ref())
@@ -771,11 +783,11 @@ impl Wm for FakeWm {
     }
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
-        Ok(self.called().shown.iter().cloned().collect())
+        Ok(self.called("shown_tabs").shown.iter().cloned().collect())
     }
 
     async fn binds(&self) -> Result<Binds> {
-        Ok(self.called().binds)
+        Ok(self.called("binds").binds)
     }
 
     async fn set_binds(&self, binds: Binds) -> Result<()> {

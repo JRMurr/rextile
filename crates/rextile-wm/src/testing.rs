@@ -14,7 +14,7 @@ use tokio::runtime::RngSeed;
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
-pub use alike::{ByHand, does_as_the_fake};
+pub use alike::{ByHand, does_as_the_fake, follows_the_fake};
 pub use rex_fake::{Answer, PATIENCE, fake_rex, scratch};
 pub use wm::{FakeWm, Like, Speed};
 
@@ -124,6 +124,36 @@ pub fn log(what: impl FnOnce() -> String) {
 /// What this thread's simulations noted since the last look, each after the time it was.
 pub fn logged() -> Vec<String> {
     LOG.take()
+}
+
+/// Tells what was noted since it was made, if the test fails.
+pub struct Trace<F: Fn(&str)> {
+    from: usize,
+    tell: F,
+}
+
+impl<F: Fn(&str)> Trace<F> {
+    pub fn new(tell: F) -> Self {
+        let from = LOG.with_borrow(Vec::len);
+        Self { from, tell }
+    }
+}
+
+impl<F: Fn(&str)> Drop for Trace<F> {
+    fn drop(&mut self) {
+        /// More than that is hard to read, and the last steps say most.
+        const MOST: usize = 300;
+        /// What the IDs in tests have in common.
+        const ALIKE: &str = "00000000-0000-0000-0000-";
+
+        if !std::thread::panicking() {
+            return;
+        }
+        let log = logged();
+        let lines = log.get(self.from..).unwrap_or_default();
+        let last = &lines[lines.len().saturating_sub(MOST)..];
+        (self.tell)(&last.join("\n").replace(ALIKE, ""));
+    }
 }
 
 /// The time to give up by: the real one, or a simulation's.

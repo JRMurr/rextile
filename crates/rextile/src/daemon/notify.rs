@@ -204,7 +204,8 @@ impl Daemon {
         }
 
         self.show(workspace(&session.id, &tab.id)).await?;
-        self.pick(block);
+        let (accord, view) = self.accord();
+        accord.pick(view, block);
         match self.window_of(block) {
             Some(window) => self.wm.give_focus(&window.address).await,
             None => Ok(()),
