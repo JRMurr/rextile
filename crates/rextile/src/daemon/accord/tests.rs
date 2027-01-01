@@ -1034,6 +1034,13 @@ fn both_sides_agree_after() {
             ],
         ),
         (
+            "a zoom of a pane dropped into a tab shown since, before Rex took the drop",
+            vec![
+                vec![Comes(Event), Drop(one(), 1), Show(0)],
+                vec![Comes(Event), Comes(Event), Show(1), Zooms],
+            ],
+        ),
+        (
             "a split in the tab of a drop that Rex refuses",
             vec![
                 open(),

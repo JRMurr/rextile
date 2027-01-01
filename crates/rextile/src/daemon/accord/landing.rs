@@ -66,13 +66,19 @@ impl Accord {
         let Some((_, window)) = view.sessions.at(tab) else {
             return;
         };
+        let staying = self.staying();
         let landing = self.focus.landings.entry(window.id.clone()).or_default();
         let chosen = focused.filter(|window| window.hidden.as_deref() == Some(tab));
-        if let Some(block) = chosen.and_then(|window| class_block(&window.class)) {
-            landing.due.remove(&block);
-            landing.passed.insert(block.clone());
-            self.focus.seen = Some(block);
+        let Some(block) = chosen.and_then(|window| class_block(&window.class)) else {
+            return;
+        };
+        landing.due.remove(&block);
+        match staying.contains(&block) {
+            // The user put it there: it is their pick, not the window manager's.
+            true => landing.pick = Some(block.clone()),
+            false => drop(landing.passed.insert(block.clone())),
         }
+        self.focus.seen = Some(block);
     }
 
     /// The window manager told that the window of `block` got the focus, maybe not for long.
