@@ -18,7 +18,7 @@ use crate::model::{
     Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, class_block, workspace,
 };
 use crate::testing::{
-    Answer, FakeWm, PATIENCE, Speed, eventually, log, logged, moment, now, scratch, simulate,
+    Answer, FakeWm, PATIENCE, Speed, Trace, eventually, log, logged, moment, now, scratch, simulate,
 };
 use crate::wm::{Event, Rearranged, Wm};
 use rextile_ipc::{MoveTab, Rename, Request, RunAction, Side, send};
@@ -68,6 +68,8 @@ struct Rex(Arc<Mutex<Held>>);
 
 struct Held {
     model: Model,
+    /// How many requests came, of any kind.
+    requests: usize,
     /// How many changes were asked for, taken or not. The focus is none.
     asked: usize,
     /// The blocks Rex was asked to focus.
@@ -103,6 +105,10 @@ impl Rex {
         std::mem::take(&mut self.0.lock().unwrap().focused)
     }
 
+    fn requests(&self) -> usize {
+        self.0.lock().unwrap().requests
+    }
+
     fn asked(&self) -> usize {
         self.0.lock().unwrap().asked
     }
@@ -118,6 +124,7 @@ impl Rex {
 
     fn answer_late(&self, method: &str, payload: &Value) -> Answer {
         log(|| format!("Rex is asked {method} {payload}"));
+        self.0.lock().unwrap().requests += 1;
         if method == "client.action" {
             let held = &mut *self.0.lock().unwrap();
             let time = held.action.take().unwrap_or_default();
@@ -192,6 +199,7 @@ async fn start(name: &str) -> (Rig, Rex) {
 async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
     let rex = Rex(Arc::new(Mutex::new(Held {
         model,
+        requests: 0,
         asked: 0,
         focused: Vec::new(),
         line: Line::Up,
@@ -341,10 +349,12 @@ const TICK_MOMENTS: usize = 2;
 /// How long the daemon may take, by its clock: windows may not open, and Rex may be away.
 const LONGEST: Duration = Duration::from_secs(30);
 
-/// Wait until the windows are as Rex has them.
+/// Wait until the windows are as Rex has them, and it is asked for nothing more.
 async fn settled(rig: &Rig, rex: &Rex) {
     let clock = rig.clock.as_ref().expect("a stopped clock");
     let deadline = tokio::time::Instant::now() + LONGEST;
+    // How many requests Rex had as the windows were like that.
+    let mut alike = None;
     loop {
         assert!(!rig.daemon.is_finished(), "the daemon stopped");
         // However long it takes them.
@@ -358,11 +368,18 @@ async fn settled(rig: &Rig, rex: &Rex) {
         if rig.wm.coming() + rig.wm.going() > 0 {
             continue;
         }
-        let Some(differs) = differs(&rig.wm, &rex.model()) else {
+        let differs = differs(&rig.wm, &rex.model());
+        // It answers any within a tick.
+        let requests = differs.is_none().then(|| rex.requests());
+        if requests.is_some() {
             listed.unwrap();
-            return;
-        };
-        assert!(tokio::time::Instant::now() < deadline, "{differs}");
+            if alike == requests {
+                return;
+            }
+        }
+        alike = requests;
+        let why = differs.as_deref().unwrap_or("Rex is asked on and on");
+        assert!(tokio::time::Instant::now() < deadline, "{why}");
         for _ in 0..TICK_MOMENTS {
             moment().await;
         }
@@ -1805,6 +1822,7 @@ const LONGEST_ACTION: u64 = 3000;
 
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 fn follow(tc: &hegel::TestCase) {
+    let _trace = Trace::new(|trace| tc.note(trace));
     simulate(tc.draw(gs::integers()), async {
         let first = match tc.draw(gs::booleans()) {
             true => with_floats(),

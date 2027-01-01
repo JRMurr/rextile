@@ -157,7 +157,13 @@ impl Rig {
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
     pub async fn until(&self, check: impl Fn(&str) -> bool) {
-        let deadline = now() + PATIENCE;
+        /// A slow Rex may be asked much, and that time costs nothing.
+        const SIMULATED: Duration = Duration::from_secs(60);
+        let patience = match is_simulated() {
+            true => SIMULATED,
+            false => PATIENCE,
+        };
+        let deadline = now() + patience;
         loop {
             assert!(!self.daemon.is_finished(), "the daemon stopped");
             if let Ok(listing) = send(&Request::Ls).await
