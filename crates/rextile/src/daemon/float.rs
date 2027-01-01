@@ -117,10 +117,11 @@ impl Daemon {
             self.floated.returning = None;
             return;
         };
-        if window.hidden.as_deref() == Some(SHELF) {
+        let tab = window.hidden.as_deref().expect("as it was filtered");
+        if tab == SHELF {
             return;
         }
-        if let Err(err) = self.wm.give_focus(&window.address).await {
+        if let Err(err) = self.wm.focus_on_screen(tab, &window.address).await {
             eprintln!("rextile: {err:#}");
         }
         self.floated.returning = None;

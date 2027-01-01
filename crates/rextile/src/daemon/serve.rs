@@ -438,7 +438,7 @@ impl Daemon {
         let block = focused.as_ref().or(rexs).or_else(|| window.drawn().next());
         // One that is yet to open takes it by itself.
         match block.and_then(|block| self.window_of(block)) {
-            Some(window) => self.wm.give_focus(&window.address).await,
+            Some(window) => self.wm.focus_on_screen(tab, &window.address).await,
             None => Ok(()),
         }
     }

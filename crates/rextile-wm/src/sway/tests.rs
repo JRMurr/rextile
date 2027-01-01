@@ -2,7 +2,8 @@ use super::*;
 use crate::changes::{changes, tests::follow};
 use crate::model::{Area, Direction, PROMPT_CLASS, block_class, class_block};
 use crate::testing::{
-    ByHand, Like, PATIENCE, does_as_the_fake, draw_parts, draw_tree, read_parts, scratch,
+    ByHand, INTO_AN_EMPTY_TAB, Like, PATIENCE, does_as_the_fake, draw_parts, draw_tree,
+    follows_the_fake, read_parts, scratch,
 };
 
 const TREE: &str = include_str!("../../../../fixtures/sway-tree.json");
@@ -877,4 +878,12 @@ impl ByHand for Sway {
 fn the_fake_does_as_sway_does(tc: hegel::TestCase) {
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
     does_as_the_fake(&tc, &Sway::running(Path::new(&dir)).unwrap());
+}
+
+#[tokio::test]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+async fn a_window_moved_into_an_empty_tab_can_be_focused() {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&dir)).unwrap();
+    follows_the_fake(&sway, INTO_AN_EMPTY_TAB).await;
 }

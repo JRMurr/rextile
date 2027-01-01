@@ -311,6 +311,10 @@ impl Wm for Hypr {
         self.dispatch(&focus(address)).await
     }
 
+    async fn focus_on_screen(&self, tab: &str, address: &str) -> Result<()> {
+        self.eval(&focus_on_screen(&special(tab), address)).await
+    }
+
     /// In one step: with another monitor focused by then, Hyprland would move the tab there.
     async fn focus_within(&self, tab: &str, address: &str) -> Result<()> {
         self.eval(&focus_within(&special(tab), address)).await
@@ -599,6 +603,16 @@ fn focus(address: &str) -> String {
     format!("hl.dsp.focus({{ window = {} }})", window(address))
 }
 
+/// Lua that focuses a window if the focused monitor shows `workspace`.
+fn focus_on_screen(workspace: &str, address: &str) -> String {
+    format!(
+        "local shown = hl.get_active_special_workspace() \
+         if shown and shown.name == {} then hl.dispatch({}) end",
+        lua_string(workspace),
+        focus(address)
+    )
+}
+
 /// Lua that focuses a window if one in `workspace` has the focus.
 fn focus_within(workspace: &str, address: &str) -> String {
     format!(
@@ -637,8 +651,8 @@ mod tests {
     use super::*;
     use crate::model::Intent;
     use crate::testing::{
-        ByHand, Like, PATIENCE, does_as_the_fake, draw_parts, follows_the_fake, moment, read_parts,
-        scratch,
+        ByHand, INTO_AN_EMPTY_TAB, Like, PATIENCE, does_as_the_fake, draw_parts, follows_the_fake,
+        moment, read_parts, scratch,
     };
     use crate::wm::Events as _;
     use std::time::Instant;
@@ -696,6 +710,7 @@ mod tests {
             ("hide", 0, 1),
         ];
         follows_the_fake(&hypr, &out_of_one).await;
+        follows_the_fake(&hypr, INTO_AN_EMPTY_TAB).await;
     }
 
     /// Such as while NixOS switches, which reloads twice.
@@ -757,6 +772,11 @@ mod tests {
 
         hypr.dispatch(&focus_monitor(&main)).await.unwrap();
         hypr.focus_within(TAB, &first.address).await.unwrap();
+        let on = hypr.showing(TAB).await.unwrap().map(|m| m.name);
+        assert_eq!(on.as_deref(), Some("side"));
+        assert_eq!(focused().await, None);
+
+        hypr.focus_on_screen(TAB, &first.address).await.unwrap();
         let on = hypr.showing(TAB).await.unwrap().map(|m| m.name);
         assert_eq!(on.as_deref(), Some("side"));
         assert_eq!(focused().await, None);

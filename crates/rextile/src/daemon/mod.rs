@@ -715,7 +715,7 @@ impl Daemon {
         if focused.is_some_and(|window| window.hidden.as_deref() == Some(tab)) {
             return Ok(());
         }
-        self.wm.give_focus(address).await
+        self.wm.focus_on_screen(tab, address).await
     }
 
     /// Leave panes closed that keep ending right after they open, until their tab is next shown.
