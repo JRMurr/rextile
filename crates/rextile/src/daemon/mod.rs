@@ -1,6 +1,7 @@
 //! The daemon: keeps one window per placed Rex block, places them as Rex lays them out, and serves
 //! the CLI.
 
+mod accord;
 mod arrange;
 mod calls;
 mod change;
@@ -44,6 +45,7 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use accord::Accord;
 use arrange::Manner;
 use calls::CallOn;
 use change::Changes;
@@ -124,6 +126,7 @@ struct Daemon {
     /// The block that Rex and the window manager last agreed fills each tab on screen, by
     /// workspace. A tab with windows yet to open is left out.
     zooms: BTreeMap<String, Option<String>>,
+    accord: Accord,
     focus: Focus,
     changes: Changes,
     bare: Option<Bare>,
@@ -201,6 +204,7 @@ async fn run_in(
         closed: Vec::new(),
         pushed: BTreeMap::new(),
         zooms: BTreeMap::new(),
+        accord: Accord::default(),
         focus: Focus::default(),
         changes: Changes::default(),
         bare: None,
@@ -234,7 +238,6 @@ async fn run_in(
             }
             Some(finished) = runs.recv() => daemon.finish(finished).await,
             Some(led) = leads.recv() => daemon.led(led).await,
-            Some(answer) = daemon.focus.answer() => logged(daemon.focus_told(answer).await),
             Some(done) = daemon.changes.next() => daemon.changed(done).await,
             Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
             // Published below.
@@ -650,7 +653,7 @@ impl Daemon {
             Known::Partly
         };
         let laid_out = self.pushed.keys().cloned().collect();
-        let held = self.held.iter().chain(&self.changes.dropped);
+        let held = self.held.iter().chain(self.accord.dropped());
         let held: Vec<String> = held.cloned().collect();
         let actions = plan(&World {
             sessions: &sessions,
@@ -772,7 +775,7 @@ impl Daemon {
             }
         }
         for (tab, tree) in wanted {
-            if self.pushed.get(&tab) == Some(&tree) || self.changes.laid_out.contains(&tab) {
+            if self.pushed.get(&tab) == Some(&tree) || self.accord.is_arranged_by_hand(&tab) {
                 continue;
             }
             let arranged = match &tree {

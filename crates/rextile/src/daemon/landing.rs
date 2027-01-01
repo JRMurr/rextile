@@ -228,7 +228,7 @@ impl Daemon {
         };
         // Rex zoomed it after any focus it was sent, or it wouldn't be zoomed still.
         let zoomed = tab.zoomed.as_deref();
-        let latest = || self.focus.latest(session, tab);
+        let latest = || self.focus.latest(&self.accord, session, tab);
         let rexs = || zoomed.or_else(latest).map(str::to_string);
         let there = |block: &String| tab.drawn().any(|b| b == block);
         let Some(block) = landing.pick.clone().or_else(rexs).filter(there) else {

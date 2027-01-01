@@ -31,11 +31,11 @@ impl Daemon {
             // So does the window focused in a tab that is shown.
             .filter(|(tab, _)| self.shown.contains(tab))
             // The user zoomed one there, which Rex is yet to.
-            .filter(|(tab, _)| !self.changes.zoomed.contains(tab))
+            .filter(|(tab, _)| !self.accord.is_zoomed_by_hand(tab))
             .collect();
-        let zoomed = &self.changes.zoomed;
+        let accord = &self.accord;
         self.zooms
-            .retain(|tab, _| wanted.contains_key(tab) || zoomed.contains(tab));
+            .retain(|tab, _| wanted.contains_key(tab) || accord.is_zoomed_by_hand(tab));
 
         for (tab, block) in wanted {
             if self.zooms.get(&tab) == Some(&block) {
@@ -135,18 +135,18 @@ impl Daemon {
             let (session, window) = (session.id.clone(), window.id.clone());
             // Rex focuses the block either way. One restored may have lost it to another here.
             match zoom {
-                Zoom::In => self.focus.waive(&session),
-                Zoom::Out => self.focus.strays(&window, &block),
+                Zoom::In => self.accord.waive(&session),
+                Zoom::Out => {
+                    self.focus.follow(&window, block.clone());
+                    self.accord.owed = true;
+                }
             }
             // If Rex doesn't take it, the next sync undoes it.
             self.zooms.insert(tab.clone(), filling);
             let args = args(&session, &block, zoom);
-            let after = After::ZoomByHand(tab.clone());
+            let after = After::ZoomByHand(tab);
             match self.send_change(&session, METHOD, args, after).await {
-                Ok(sent) => {
-                    self.changes.zoomed.push(tab);
-                    self.follow_up(Ok(sent), Then::Log(METHOD));
-                }
+                Ok(sent) => drop(self.follow_up(Ok(sent), Then::Log(METHOD))),
                 Err(err) => eprintln!("rextile: {METHOD}: {err:#}"),
             }
         }

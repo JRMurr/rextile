@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use rex_client::control::{lost, refused};
 use serde::Deserialize;
-use serde_json::json;
-use tokio::task::JoinSet;
+use serde_json::{Value, json};
 
 use super::Daemon;
+use super::accord::{Accord, Answered};
+use super::change::{After, Then};
 use super::landing::Landings;
 use crate::model::{Session, Window, class_block, workspace};
 
@@ -24,28 +25,9 @@ pub(super) struct Focus {
     followed: BTreeMap<String, String>,
     /// What Rex last answered for each session.
     told: BTreeMap<String, Told>,
-    /// What each session was last sent that moves its focus, until Rex answers that.
-    asked: BTreeMap<String, Asked>,
-    /// How many of those were sent.
-    changes: u64,
-    /// The block to tell each session of after that.
-    waiting: BTreeMap<String, String>,
-    answers: JoinSet<Answer>,
-    /// The focused window is yet to be told.
-    owed: bool,
     pub(super) landings: Landings,
     /// The block that had the focus as of the last look.
     pub(super) seen: Option<String>,
-}
-
-/// Which change that moves the focus it is, of those sent.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Change(u64);
-
-struct Asked {
-    change: Change,
-    /// The block to have the focus; `None` for a pane that Rex is yet to make.
-    block: Option<String>,
 }
 
 /// A block that Rex focused when asked, as of this revision of its session.
@@ -55,12 +37,10 @@ struct Told {
     block: String,
 }
 
-pub(super) struct Answer {
-    change: Change,
-    session: String,
-    tab: String,
-    block: String,
-    revision: Result<u64>,
+#[derive(Deserialize)]
+struct Focused {
+    #[serde(default)]
+    revision: u64,
 }
 
 /// Rex moved the focus in a tab.
@@ -71,72 +51,23 @@ struct Moved {
 }
 
 impl Focus {
-    /// The next answer from Rex; `None` if none is due.
-    pub(super) async fn answer(&mut self) -> Option<Answer> {
-        self.answers.join_next().await?.ok()
-    }
-
-    /// Have the focused window told once the windows are in line with Rex: it has the focus still,
-    /// but in another tab.
-    pub(super) fn owe(&mut self) {
-        self.owed = true;
-    }
-
-    /// Rex is to have the last word on the focus in a session.
-    pub(super) fn waive(&mut self, session: &str) {
-        self.owed = false;
-        self.waiting.remove(session);
-    }
-
-    /// A pane was asked for that gets the focus: whatever the session was sent before, or was to be
-    /// sent, is past.
-    pub(super) fn supersede(&mut self, session: &str) -> Change {
-        self.waive(session);
-        self.ask(session, None)
-    }
-
-    fn ask(&mut self, session: &str, block: Option<String>) -> Change {
-        self.changes += 1;
-        let change = Change(self.changes);
-        self.asked.insert(session.into(), Asked { change, block });
-        change
-    }
-
-    /// Rex answered a change. Gives the block to tell it of now, unless another is on its way.
-    pub(super) fn answered(&mut self, session: &str, change: Change) -> Option<String> {
-        if !self.is_last(session, change) {
-            return None;
-        }
-        self.asked.remove(session);
-        self.waiting.remove(session)
-    }
-
-    /// Whether the session was sent none since.
-    fn is_last(&self, session: &str, change: Change) -> bool {
-        self.asked
-            .get(session)
-            .is_some_and(|asked| asked.change == change)
-    }
-
     /// The block Rex has focused in a tab, or will once it took in what it was sent.
-    pub(super) fn latest<'a>(&'a self, session: &Session, tab: &'a Window) -> Option<&'a str> {
+    pub(super) fn latest<'a>(
+        &'a self,
+        accord: &'a Accord,
+        session: &Session,
+        tab: &'a Window,
+    ) -> Option<&'a str> {
         let told = self.told.get(&session.id);
         let told = told.filter(|_| self.is_ahead(session));
         let sent = [
-            self.waiting.get(&session.id),
-            self.asked.get(&session.id).and_then(|a| a.block.as_ref()),
+            accord.waiting(&session.id),
+            accord.focusing(&session.id),
             told.map(|told| &told.block),
         ];
         let mut sent = sent.into_iter().flatten();
         let here = sent.find(|block| tab.blocks.contains(block));
         here.or(tab.focused.as_ref()).map(String::as_str)
-    }
-
-    /// A request made here for something else has Rex focus `block`: not to be followed, and the
-    /// focused window is to be told again.
-    pub(super) fn strays(&mut self, tab: &str, block: &str) {
-        self.followed.insert(tab.into(), block.into());
-        self.owed = true;
     }
 
     /// Have a tab's focus on `block` as in Rex.
@@ -166,7 +97,7 @@ impl Daemon {
     /// Have Rex focus the focused window's block. While its host is away, that waits until it is
     /// back.
     pub(super) async fn tell_focus(&mut self) -> Result<()> {
-        self.focus.owed = false;
+        self.accord.owed = false;
         let focused = self.wm.focused().await?;
         let Some(block) = focused.and_then(|window| class_block(&window.class)) else {
             return Ok(());
@@ -184,61 +115,41 @@ impl Daemon {
         let Some((session, tab)) = self.sessions.holding(&block) else {
             return Ok(());
         };
-        if self.focus.asked.contains_key(&session.id) {
-            self.focus.waiting.insert(session.id.clone(), block);
+        if self.accord.is_focusing(&session.id) {
+            self.accord.wait(&session.id, block);
             return Ok(());
         }
         if self.is_zooming(session, tab) {
-            self.focus.owed = true;
+            self.accord.owed = true;
             return Ok(());
         }
         if self.focus.is_on(session, tab, &block) {
             return Ok(());
         }
-        #[derive(Deserialize)]
-        struct Focused {
-            #[serde(default)]
-            revision: u64,
-        }
-
-        let Ok(rex) = self.rex_for(&session.id) else {
-            return Ok(());
-        };
-        let args = json!({"session_id": session.id, "block_id": block});
-        let Ok(focusing) = rex.send::<Focused>(METHOD, args).await else {
-            return Ok(());
-        };
-
         let (session, tab) = (session.id.clone(), tab.id.clone());
-        let change = self.focus.ask(&session, Some(block.clone()));
-        self.focus.answers.spawn(async move {
-            Answer {
-                change,
-                revision: focusing.await.map(|focused| focused.revision),
-                session,
-                tab,
-                block,
-            }
-        });
+        let args = json!({"session_id": session, "block_id": block});
+        let after = After::Focus { tab, block };
+        // Without its host, it waits until that is back.
+        if let Ok(sent) = self.send_change(&session, METHOD, args, after).await {
+            self.follow_up(Ok(sent), Then::Log(METHOD));
+        }
         Ok(())
     }
 
     /// Take in Rex's answer, and what waited for it.
-    pub(super) async fn focus_told(&mut self, answer: Answer) -> Result<()> {
-        let Answer {
-            change,
-            session,
-            tab,
-            block,
-            revision,
-        } = answer;
+    pub(super) async fn focus_told(
+        &mut self,
+        answered: Answered,
+        (session, tab, block): (String, String, String),
+        answer: Result<Value>,
+    ) -> Result<()> {
         // Another came after it, which Rex has answered by now or will.
-        if !self.focus.is_last(&session, change) {
+        let Answered::Last(waiting) = answered else {
             return Ok(());
-        }
-        let waiting = self.focus.answered(&session, change);
-        match revision {
-            Ok(revision) => {
+        };
+        let focused = answer.and_then(|answer| Ok(Focused::deserialize(answer)?));
+        match focused {
+            Ok(Focused { revision }) => {
                 self.focus.followed.insert(tab.clone(), block.clone());
                 let told = Told {
                     revision,
@@ -260,7 +171,7 @@ impl Daemon {
     }
 
     pub(super) async fn tell_owed(&mut self) -> Result<()> {
-        match self.focus.owed {
+        match self.accord.owed {
             true => self.tell_focus().await,
             false => Ok(()),
         }
@@ -322,7 +233,7 @@ impl Daemon {
     /// followed then.
     fn focus_moves(&self) -> Vec<Moved> {
         let settled = |session: &Session| {
-            !self.focus.asked.contains_key(&session.id) && !self.focus.is_ahead(session)
+            !self.accord.is_focusing(&session.id) && !self.focus.is_ahead(session)
         };
         let tabs = self.sessions.tabs().filter(|(session, tab)| {
             settled(session) && !self.focus.landings.contains_key(&tab.id)
