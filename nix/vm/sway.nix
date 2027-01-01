@@ -373,9 +373,9 @@ pkgs.testers.runNixOSTest {
 
     def quiet(what):
         """Nothing goes back and forth once a change has settled."""
-        time.sleep(1 * SLOW)
+        settle()
         settled = revision()
-        time.sleep(1 * SLOW)
+        settle()
         assert revision() == settled, f"{what}: {settled} became {revision()}"
 
     with subtest("what the user's keys do to the windows reaches Rex"):
@@ -491,7 +491,7 @@ pkgs.testers.runNixOSTest {
         # The panes keep their split beside it, also as Rex changes it.
         [top, bottom] = blocks("guest")
         rex_call("session.swap_blocks", {"session_id": session_id("guest"), "block_id": top, "other_block_id": bottom})
-        time.sleep(2)
+        settle()
         assert blocks("guest") == [bottom, top], blocks("guest")
         assert native()[0] == guest, windows()
 

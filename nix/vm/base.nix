@@ -199,6 +199,10 @@ in
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
             time.sleep(POLL)
 
+    def settle():
+        """Until the daemon took in all that Rex and the window manager told, and did what that takes."""
+        machine.succeed(f"as-user rextile settle --timeout {30 * PATIENCE}")
+
     def wait_for_daemon():
         machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * PATIENCE)
 

@@ -27,6 +27,7 @@ def pane(block):
 
 def wait_panes(count):
     wait_for(lambda: len(panes()) == count, f"{count} panes", 60)
+    settle()
 
 
 def on_screen():
@@ -136,8 +137,8 @@ with subtest("a split in a hidden tab opens there, leaving the screen be"):
 with subtest("a restarted daemon adopts windows instead of spawning more"):
     opened = {at.id for at in panes().values()}
     machine.succeed("as-user systemctl --user restart rextile")
-    wait_for(lambda: listed("work"), "the daemon to be back", 30)
-    time.sleep(3 * SLOW)
+    wait_for_daemon()
+    settle()
     assert {at.id for at in panes().values()} == opened, panes()
 
 with subtest("a pane takes its block back when it gains focus"):
@@ -188,7 +189,7 @@ with subtest("a session opens in Rex's arrangement, and follows it, hidden too")
     wait_laid_out("mirrored")
     rextile("hide mirrored")
     rex_call("session.swap_blocks", mirrored | {"block_id": left, "other_block_id": bottom})
-    time.sleep(1 * SLOW)
+    settle()
     assert on_screen() is None, outputs()
     # Hyprland arranges no hidden tab.
     rextile("show mirrored")
@@ -216,7 +217,7 @@ def agree(session, block, what):
 
     wait_for(same, what, 30)
     # What follows changes nothing.
-    time.sleep(1 * SLOW)
+    settle()
     assert same(), (what, panes())
 
 
@@ -271,7 +272,7 @@ with subtest("the focused window and Rex's focused block follow each other"):
     wait_for(lambda: any(pane(b).focused for b in blocks("work")), "the other tab's focus")
     [looked_at] = [b for b in blocks("work") if pane(b).focused]
     rex_call("session.focus_block", aims | {"block_id": right})
-    time.sleep(1 * SLOW)
+    settle()
     assert pane(looked_at).focused and on_screen() == home("work"), (panes(), outputs())
     rextile("kill aims")
     wait_panes(2)
