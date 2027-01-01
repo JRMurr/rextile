@@ -346,6 +346,8 @@ fn differs(wm: &FakeWm, model: &Model) -> Option<String> {
 
 /// How long the daemon has to act in each second of its clock.
 const TICK_MOMENTS: usize = 2;
+/// How long a slow Rex takes over an answer.
+const SLOW: Duration = Duration::from_millis(400);
 /// How long the daemon may take, by its clock: windows may not open, and Rex may be away.
 const LONGEST: Duration = Duration::from_secs(30);
 
@@ -1319,6 +1321,129 @@ async fn a_tab_closed_before_a_restart_has_its_windows_after_an_undo() {
     })
     .await;
     settled(&rig, &rex).await;
+}
+
+/// Have the user show the right tab between any two calls that `act` has the daemon make of the
+/// window manager, in a run of its own each: they stay there, and a pane of it has the focus.
+fn leaves_at_any_call(first: fn() -> Model, act: impl AsyncFn(&mut Rig, &Rex)) {
+    // Whether it made no more calls than that.
+    let run = |calls: usize| {
+        let run = std::panic::AssertUnwindSafe(|| {
+            simulate(0, async {
+                let (mut rig, rex) = start_with("leaves", first()).await;
+                rig.wm.show(&workspace(SESSION, LEFT)).await.unwrap();
+                settled(&rig, &rex).await;
+
+                let right = workspace(SESSION, RIGHT);
+                let to = right.clone();
+                rig.wm.interrupt(calls, move |wm| wm.show_by_hand(&to));
+                act(&mut rig, &rex).await;
+                over(&mut rig).await;
+                settled(&rig, &rex).await;
+                let all = rig.wm.let_be();
+                if !all {
+                    assert_eq!(rig.wm.shown(), Some(right));
+                }
+                looked_at(&rig.wm, &rex.model());
+                rig.daemon.abort();
+                all
+            })
+        });
+        std::panic::catch_unwind(run)
+    };
+    let mut missed = Vec::new();
+    for calls in 0.. {
+        match run(calls) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(_) => missed.push(calls),
+        }
+    }
+    assert!(missed.is_empty(), "after any of {missed:?} calls");
+}
+
+#[test]
+fn a_pane_back_from_the_shelf_leaves_a_user_who_left_be() {
+    // Minimized alone in its tab but for one that closes.
+    leaves_at_any_call(with_floats, async |rig, rex| {
+        elsewhere(
+            "session.set_layer_state",
+            json!({"layer_id": "layer:6", "state": "minimized"}),
+        )
+        .await;
+        for n in [1, 2, 7] {
+            elsewhere("block.close", json!({"block_id": block(n)})).await;
+        }
+        settled(rig, rex).await;
+        elsewhere("block.close", json!({"block_id": block(5)})).await;
+    });
+}
+
+#[test]
+fn a_pane_swapped_in_leaves_a_user_who_left_be() {
+    leaves_at_any_call(two_tabs, async |_, _| {
+        elsewhere(
+            "session.swap_blocks",
+            json!({"block_id": block(1), "other_block_id": block(3)}),
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_zoomed_pane_leaves_a_user_who_left_be() {
+    leaves_at_any_call(two_tabs, async |_, _| {
+        elsewhere(
+            "session.zoom_block",
+            json!({"block_id": block(2), "zoom": true}),
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_command_leaves_a_user_who_left_be() {
+    let requests: [fn() -> Request; 5] = [
+        || Request::Split(Side::Down),
+        || Request::Float,
+        || Request::Zoom,
+        || Request::Minimize,
+        || Request::Close,
+    ];
+    for request in requests {
+        println!("{:?}", request());
+        leaves_at_any_call(with_floats, async |rig, _| {
+            rig.running.spawn(async move { send(&request()).await });
+        });
+    }
+}
+
+/// Rex answers the drop while the split is due, as it is on another pane's focus in between.
+#[test]
+fn a_split_right_after_a_drop_has_the_focus() {
+    simulate(0, async {
+        let (mut rig, rex) = start("drop-split").await;
+        let (left, right) = (workspace(SESSION, LEFT), workspace(SESSION, RIGHT));
+        rig.wm.show(&left).await.unwrap();
+        settled(&rig, &rex).await;
+        let before = ids(&rex.model());
+        rex.0.lock().unwrap().delays = [SLOW].into();
+
+        rig.wm.hold(&block(1), Some(&right));
+        rig.wm.tell(Event::Arranged(beside(block(1), block(4))));
+        moment().await;
+        rig.wm.focus(Some(&block_class(&block(3))));
+        moment().await;
+        rig.running
+            .spawn(async { send(&Request::Split(Side::Down)).await });
+        over(&mut rig).await;
+        settled(&rig, &rex).await;
+
+        let after = ids(&rex.model());
+        let made = after.difference(&before).next().expect("a new pane");
+        assert_eq!(rig.wm.focused_class(), Some(block_class(made)));
+        rig.daemon.abort();
+    });
 }
 
 /// What a new pane runs. The sandbox has no login shell.

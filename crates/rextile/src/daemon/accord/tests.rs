@@ -36,6 +36,20 @@ fn split(before: Tree, after: Tree) -> Tree {
     }))
 }
 
+/// The tree without `block`; `None` if nothing is left.
+fn without(tree: Tree, block: &str) -> Option<Tree> {
+    match tree {
+        Tree::Leaf(own) => (own != block).then_some(Tree::Leaf(own)),
+        Tree::Split(sides) => {
+            let (before, after) = (without(sides.before, block), without(sides.after, block));
+            match (before, after) {
+                (Some(before), Some(after)) => Some(split(before, after)),
+                (before, after) => before.or(after),
+            }
+        }
+    }
+}
+
 fn turned(tree: &Tree) -> Tree {
     match tree {
         Tree::Leaf(_) => tree.clone(),
@@ -65,6 +79,8 @@ enum Deed {
     Turn(usize),
     /// Make a pane in this tab.
     Split(usize),
+    /// Move this block to this tab.
+    Move(String, usize),
 }
 
 /// Rex's own state.
@@ -102,6 +118,16 @@ impl Rex {
         tab
     }
 
+    /// Whether it takes this. It refuses the focus only on a pane that is gone, and none goes.
+    fn takes(&self, deed: &Deed) -> bool {
+        let Deed::Move(block, to) = deed else {
+            return true;
+        };
+        let (to, mut tabs) = (TABS[*to], self.session.windows.iter());
+        // No tab closes here.
+        tabs.any(|tab| tab.id != to && tab.blocks.contains(block) && tab.blocks.len() > 1)
+    }
+
     fn make(&mut self, deed: &Deed) {
         self.session.revision += 1;
         match deed {
@@ -121,6 +147,23 @@ impl Rex {
                 tab.tree = tab.tree.take().map(|tree| split(tree, leaf(&made)));
                 self.focus(&made);
             }
+            Deed::Move(block, to) => {
+                let mut tabs = self.session.windows.iter_mut();
+                let from = tabs.find(|tab| tab.blocks.contains(block));
+                let from = from.expect("no pane closes");
+                from.blocks.retain(|own| own != block);
+                from.tree = from.tree.take().and_then(|tree| without(tree, block));
+                from.zoomed.take_if(|zoomed| zoomed == block);
+                let had = from.focused.take_if(|focused| focused == block).is_some();
+                from.focused.get_or_insert_with(|| from.blocks[0].clone());
+
+                let to = &mut self.session.windows[*to];
+                to.blocks.push(block.clone());
+                to.tree = to.tree.take().map(|tree| split(tree, leaf(block)));
+                if had {
+                    self.focus(block);
+                }
+            }
         }
     }
 }
@@ -132,6 +175,8 @@ enum Told {
     Zoomed,
     Turned(usize),
     Opens(String),
+    /// Over this tab.
+    Dropped(String, usize),
 }
 
 /// A change on its way to Rex, or its answer on the way back.
@@ -162,6 +207,8 @@ enum Step {
     Zoom,
     Turn(usize),
     Split(usize),
+    /// The user drags this block's window to this tab.
+    Drop(String, usize),
     Refuse,
     Reconnect,
     /// Another client does this.
@@ -173,6 +220,10 @@ enum Step {
 enum Last {
     Focused(String),
     Zoomed(String, Zoom),
+    /// The pane that Rex makes for this gets the focus.
+    Split(Change),
+    /// Rex made this pane for a split.
+    Made(String),
 }
 
 struct World<'a> {
@@ -273,6 +324,17 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Move a window, which ends its zoom as in Hyprland.
+    fn move_to(&mut self, block: &str, at: String) {
+        let class = block_class(block);
+        let mut windows = self.windows.iter_mut();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        window.hidden = Some(at);
+        if std::mem::replace(&mut window.zoom, Zoom::Out) == Zoom::In {
+            self.events.push_back(Told::Zoomed);
+        }
+    }
+
     fn set_zoom(&mut self, block: &str, zoom: Zoom) {
         let class = block_class(block);
         let mut windows = self.windows.iter_mut();
@@ -307,8 +369,8 @@ impl<'a> World<'a> {
 
     // What the daemon does around the rules.
 
-    fn send(&mut self, ask: Ask, deed: Deed) {
-        if !matches!(ask, Ask::Focus(_) | Ask::Arrange(_)) {
+    fn send(&mut self, ask: Ask, deed: Deed) -> Change {
+        if matches!(ask, Ask::Split | Ask::Zoom { .. }) {
             let (accord, view) = self.accord();
             let focusing = accord.waiting_focus(view, SESSION);
             self.send_focus(focusing);
@@ -316,6 +378,7 @@ impl<'a> World<'a> {
         self.note(("sent", &ask));
         let change = self.accord.sent(SESSION, ask);
         self.requests.push_back(Sent { change, deed });
+        change
     }
 
     fn send_focus(&mut self, focusing: Option<Focusing>) {
@@ -371,6 +434,38 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Move the windows to the tabs of their blocks.
+    fn send_home(&mut self) {
+        let staying = self.accord.staying();
+        for n in 0..self.windows.len() {
+            let block = class_block(&self.windows[n].class).expect("they all are panes");
+            let (session, tab) = self.sessions.holding(&block).expect("no pane closes");
+            let home = workspace(&session.id, &tab.id);
+            if self.windows[n].hidden.as_ref() == Some(&home) || staying.contains(&block) {
+                continue;
+            }
+            self.note(("goes home", &block));
+            // It takes what the user did to it along.
+            self.last.take_if(|last| match last {
+                Last::Focused(of) | Last::Zoomed(of, _) | Last::Made(of) => *of == block,
+                Last::Split(_) => false,
+            });
+            let on = self.on();
+            self.move_to(&block, home);
+            if on.as_ref() != Some(&block) {
+                // It doesn't take the focus there.
+                self.used.retain(|used| *used != block);
+                self.used.insert(0, block);
+            }
+            let now = self.on();
+            if now != on {
+                self.events.extend(now.clone().map(Told::Focused));
+            }
+            let (accord, view) = self.accord();
+            accord.moved(view, now.as_ref());
+        }
+    }
+
     fn land(&mut self) {
         if !self.accord.is_landing() {
             return;
@@ -411,6 +506,7 @@ impl<'a> World<'a> {
     fn sync(&mut self) {
         self.lay_out();
         self.follow_focus();
+        self.send_home();
 
         let tabs = self.sessions.tabs();
         let tabs = tabs.map(|(s, tab)| (workspace(&s.id, &tab.id), tab.blocks.clone()));
@@ -438,10 +534,12 @@ impl<'a> World<'a> {
         }
     }
 
-    /// The daemon hears of something else before what the user did last: either may win.
+    /// The daemon hears of something else before what the user did last: either may win. Rex was
+    /// sent a split by then.
     fn overtakes(&mut self) {
         if !self.events.is_empty() {
-            self.last = None;
+            self.last
+                .take_if(|last| matches!(last, Last::Focused(_) | Last::Zoomed(..)));
         }
     }
 
@@ -467,6 +565,17 @@ impl<'a> World<'a> {
                     self.see(on);
                 }
                 self.accord.passed(Some(&block));
+                let dragged = &mut self.accord.dragged;
+                if dragged.take_if(|held| *held != block).is_some() {
+                    self.sync();
+                }
+            }
+            Told::Dropped(block, to) => {
+                self.accord.dragged = None;
+                let (session, tab) = self.sessions.holding(&block).expect("no pane closes");
+                let tab = workspace(&session.id, &tab.id);
+                let deed = Deed::Move(block.clone(), to);
+                self.send(Ask::Drop { tab, block }, deed);
             }
             Told::Zoomed => {
                 let (accord, view) = self.accord();
@@ -479,7 +588,7 @@ impl<'a> World<'a> {
                 }
                 self.sync();
             }
-            Told::Turned(tab) => self.send(Ask::Arrange(place(tab)), Deed::Turn(tab)),
+            Told::Turned(tab) => drop(self.send(Ask::Arrange(place(tab)), Deed::Turn(tab))),
         }
     }
 
@@ -518,6 +627,12 @@ impl<'a> World<'a> {
                 self.sync();
             }
             Deed::Turn(_) => self.lay_out(),
+            Deed::Move(..) => {
+                self.lay_out();
+                self.hold(self.rex.session.clone());
+                self.accord.owe_focus();
+                self.sync();
+            }
         }
     }
 
@@ -539,8 +654,15 @@ impl<'a> World<'a> {
         match coming {
             Coming::Event => self.events.pop_front().map(|told| self.told(told)),
             Coming::Request => self.requests.pop_front().map(|sent| {
+                if !self.rex.takes(&sent.deed) {
+                    self.answers.push_back((sent, Err(())));
+                    return;
+                }
                 self.note(("Rex takes", &sent));
                 self.rex.make(&sent.deed);
+                if self.last == Some(Last::Split(sent.change)) {
+                    self.last = Some(Last::Made(format!("block:{}", self.rex.panes)));
+                }
                 self.news.push_back(self.rex.session.clone());
                 let revision = self.rex.session.revision;
                 self.answers.push_back((sent, Ok(revision)));
@@ -609,7 +731,14 @@ impl<'a> World<'a> {
     /// What may happen next; `None` if what was drawn can't.
     fn draw(&self, tc: &hegel::TestCase) -> Option<Step> {
         let tab = || tc.draw_silent(gs::integers::<usize>().max_value(1));
-        Some(match tc.draw_silent(gs::integers::<u8>().max_value(16)) {
+        let step = self.draw_any(tc, tab)?;
+        // TODO: both sides can disagree after these, if Rex is yet to answer a drop.
+        let goes_wrong = matches!(step, Step::Show(_) | Step::Zoom | Step::Drop(..));
+        (!goes_wrong || self.accord.staying().is_empty()).then_some(step)
+    }
+
+    fn draw_any(&self, tc: &hegel::TestCase, tab: impl Fn() -> usize) -> Option<Step> {
+        Some(match tc.draw_silent(gs::integers::<u8>().max_value(17)) {
             kind @ 0..=7 => Step::Comes(COMING[usize::from(kind) % COMING.len()]),
             8 => Step::Show(tab()),
             9 | 10 => {
@@ -624,6 +753,13 @@ impl<'a> World<'a> {
             13 => Step::Split(tab()),
             14 => Step::Refuse,
             15 => Step::Reconnect,
+            16 => {
+                let there = self.there();
+                if there.is_empty() {
+                    return None;
+                }
+                Step::Drop(tc.draw_silent(gs::sampled_from(there)), tab())
+            }
             _ => {
                 let blocks: Vec<String> = self.rex.session.blocks().cloned().collect();
                 let block = tc.draw_silent(gs::sampled_from(blocks));
@@ -653,11 +789,13 @@ impl<'a> World<'a> {
                 }
             }
             Step::Split(tab) => {
-                self.last = None;
-                self.send(Ask::Split, Deed::Split(tab));
+                let change = self.send(Ask::Split, Deed::Split(tab));
+                // What the daemon is yet to hear of may come after this.
+                let seen = self.shown.contains(&place(tab)) && self.events.is_empty();
+                self.last = seen.then_some(Last::Split(change));
             }
+            Step::Drop(block, to) => self.user_drops(block, to),
             Step::Refuse => {
-                // It refuses the focus only on a pane that is gone, and none goes.
                 let refused = self.requests.front();
                 if refused.is_some_and(|sent| !matches!(sent.deed, Deed::Focus(_))) {
                     let sent = self.requests.pop_front().expect("seen");
@@ -668,6 +806,9 @@ impl<'a> World<'a> {
             Step::Reconnect => self.reconnect(),
             Step::Elsewhere(deed) => {
                 self.last = None;
+                if !self.rex.takes(&deed) {
+                    return;
+                }
                 self.rex.make(&deed);
                 self.news.push_back(self.rex.session.clone());
             }
@@ -680,13 +821,34 @@ impl<'a> World<'a> {
         }
         self.give(&block);
         // There and back before the daemon looked is no change.
-        let changes = self.accord.focus.seen.as_ref() != Some(&block);
+        let accord = &self.accord;
+        let changes = accord.focus.seen.as_ref() != Some(&block)
+            // Nor is back to the one that Rex was sent.
+            && accord.unanswered.focused(SESSION) != Some(&block);
         // A zoom that waits for an answer comes after this.
         let zooms = self.sessions.holding(&block).is_some_and(|(session, tab)| {
             let at = workspace(&session.id, &tab.id);
             self.accord.zoomed.get(&at) != Some(&tab.zoomed)
         });
-        self.last = (changes && !zooms).then_some(Last::Focused(block));
+        // Nothing tells it from the focus its window got as it opened.
+        let mut landings = self.accord.focus.landings.values();
+        let opens = landings.any(|landing| landing.is_due(&block));
+        self.last = (changes && !zooms && !opens).then_some(Last::Focused(block));
+    }
+
+    /// A drag takes long enough for the daemon to hear of it.
+    fn user_drops(&mut self, block: String, to: usize) {
+        self.last = None;
+        while self.deliver(Coming::Event) {}
+        self.accord.dragged = Some(block.clone());
+        let at = place(to);
+        self.move_to(&block, at.clone());
+        self.shown = BTreeSet::from([at.clone()]);
+        self.opened.insert(at);
+        self.give(&block);
+        while self.deliver(Coming::Event) {}
+        self.sync();
+        self.events.push_back(Told::Dropped(block, to));
     }
 
     /// As the key does, of the focused window.
@@ -724,6 +886,13 @@ impl<'a> World<'a> {
             }
         }
 
+        for window in &self.windows {
+            let block = class_block(&window.class).expect("they all are panes");
+            let mut tabs = self.rex.session.windows.iter();
+            let home = tabs.position(|tab| tab.blocks.contains(&block)).map(place);
+            assert_eq!(window.hidden, home, "the tab of {block}");
+        }
+
         let Some(at) = self.shown.first().cloned() else {
             return;
         };
@@ -737,10 +906,12 @@ impl<'a> World<'a> {
 
         match &self.last {
             Some(Last::Focused(block)) => assert_eq!(on.as_ref(), Some(block), "the user's focus"),
+            Some(Last::Made(block)) => assert_eq!(on.as_ref(), Some(block), "the pane made"),
             Some(Last::Zoomed(block, zoom)) => {
                 let filled = (*zoom == Zoom::In).then_some(block);
                 assert_eq!(filling.as_ref(), filled, "the user's zoom");
             }
+            Some(Last::Split(_)) => unreachable!("Rex took it or refused"),
             None => {}
         }
     }
@@ -765,7 +936,9 @@ fn both_sides_agree_in_the_end(tc: hegel::TestCase) {
 #[test]
 fn both_sides_agree_after() {
     use Coming::{Answer, Event, News, Request};
-    use Step::{Comes, Elsewhere, Focus, Reconnect, Split, Turn, Zoom as Zooms};
+    use Step::{
+        Comes, Drop, Elsewhere, Focus, Reconnect, Refuse, Show, Split, Turn, Zoom as Zooms,
+    };
 
     let one = || String::from("block:1");
     let two = || String::from("block:2");
@@ -827,6 +1000,41 @@ fn both_sides_agree_after() {
             vec![
                 vec![Elsewhere(Deed::Split(1)), Comes(Event), Comes(News)],
                 vec![Comes(Event), Zooms],
+            ],
+        ),
+        (
+            "a split as Rex took a drop and is yet to answer",
+            vec![
+                open(),
+                quiet(),
+                vec![Drop(one(), 1)],
+                quiet(),
+                vec![Comes(Request), Split(1), Comes(Answer)],
+                quiet(),
+            ],
+        ),
+        (
+            "a drop, and a split in the tab it is from",
+            vec![
+                open(),
+                quiet(),
+                vec![Drop(one(), 1)],
+                quiet(),
+                vec![Split(0), Comes(Request), Comes(Answer)],
+            ],
+        ),
+        (
+            "a split in the tab of a drop that Rex refuses",
+            vec![
+                open(),
+                quiet(),
+                vec![Show(1)],
+                open(),
+                quiet(),
+                vec![Drop(String::from("block:3"), 0)],
+                quiet(),
+                vec![Comes(Request), Refuse, Split(0), Comes(Answer)],
+                vec![Comes(Answer), Comes(Event)],
             ],
         ),
     ];

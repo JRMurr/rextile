@@ -280,9 +280,9 @@ impl FakeWm {
         self.state().interruption = Some((calls, Box::new(with)));
     }
 
-    /// Nothing happens that is yet to by [`Self::interrupt`].
-    pub fn let_be(&self) {
-        self.state().interruption = None;
+    /// Nothing happens that is yet to by [`Self::interrupt`]. Whether something was.
+    pub fn let_be(&self) -> bool {
+        self.state().interruption.take().is_some()
     }
 
     /// The user shows a tab.
@@ -671,8 +671,20 @@ impl Wm for FakeWm {
 
     async fn give_focus(&self, address: &str) -> Result<()> {
         let mut state = self.called("give_focus");
-        state.window(address)?;
+        let tab = state.window(address)?.hidden.clone();
+        if let Some(tab) = tab.filter(|tab| state.shown.as_ref() != Some(tab)) {
+            state.show(&tab);
+        }
         state.focus(Some(address));
+        Ok(())
+    }
+
+    async fn focus_on_screen(&self, tab: &str, address: &str) -> Result<()> {
+        let mut state = self.called("focus_on_screen");
+        let at = state.window(address)?.hidden.clone();
+        if at.as_deref() == Some(tab) && state.shown == at {
+            state.focus(Some(address));
+        }
         Ok(())
     }
 

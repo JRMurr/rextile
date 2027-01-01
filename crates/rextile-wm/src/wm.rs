@@ -171,8 +171,12 @@ pub trait Wm: Send + Sync {
         Ok(())
     }
 
-    /// Focus a window of a tab, which this shows.
+    /// Focus a window wherever it is, which shows its tab.
     async fn give_focus(&self, address: &str) -> Result<()>;
+
+    /// Focus a window of `tab`, unless the user is elsewhere. In one step where that can be: they
+    /// may leave at any time.
+    async fn focus_on_screen(&self, tab: &str, address: &str) -> Result<()>;
 
     /// Focus another window of `tab`, unless the focus has left the tab. In one step: the user may
     /// leave it at any time.

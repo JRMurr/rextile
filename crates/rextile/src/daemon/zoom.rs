@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use super::Daemon;
 use super::accord::Zooming;
 use super::change::{After, Outcome, Then};
-use crate::model::class_block;
 use crate::wm::Zoom;
 
 const METHOD: &str = "session.zoom_block";
@@ -45,20 +44,10 @@ impl Daemon {
             (None, None) => return Ok(()),
         };
         let window = view.within(tab, of).context("its window is gone")?;
-        if zoom == Zoom::In && self.has_focus(tab).await? {
-            self.wm.give_focus(&window.address).await?;
+        if zoom == Zoom::In {
+            self.wm.focus_within(tab, &window.address).await?;
         }
         self.wm.zoom(&window.address, zoom).await
-    }
-
-    /// Whether a pane of the tab has the focus.
-    async fn has_focus(&self, tab: &str) -> Result<bool> {
-        let focused = self
-            .wm
-            .focused()
-            .await?
-            .and_then(|window| class_block(&window.class));
-        Ok(focused.is_some_and(|block| self.view().within(tab, &block).is_some()))
     }
 
     /// Tell Rex which windows the user zoomed or restored.

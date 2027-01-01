@@ -362,6 +362,19 @@ impl Wm for Sway {
         self.run(&format!("[con_id={address}] focus")).await
     }
 
+    /// In two steps if no window there has the focus: sway has no criterion for that.
+    async fn focus_on_screen(&self, tab: &str, address: &str) -> Result<()> {
+        self.focus_within(tab, address).await?;
+        if self.focused().await?.is_some() {
+            return Ok(());
+        }
+        let screen = Screen(self.workspaces().await?);
+        match screen.focused().is_some_and(|here| here.name == tab) {
+            true => self.give_focus(address).await,
+            false => Ok(()),
+        }
+    }
+
     async fn focus_within(&self, _tab: &str, address: &str) -> Result<()> {
         let focus = format!("[con_id={address} workspace=__focused__] focus");
         match self.run(&focus).await {

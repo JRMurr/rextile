@@ -128,13 +128,18 @@ impl Accord {
     ) -> Option<Focusing> {
         self.focus.owed = false;
         let on = on?;
-        let (_, tab) = view.sessions.holding(&on)?;
+        let (session, tab) = view.sessions.holding(&on)?;
         // One yet to land is told then.
         if self.focus.landings.contains_key(&tab.id) {
             return None;
         }
         // This was a look too: once another gets the focus, that is news.
-        self.focus.seen = Some(on.clone());
+        let seen = self.focus.seen.replace(on.clone());
+        // No news, and the pane that Rex is yet to make may get the focus.
+        if seen.as_ref() == Some(&on) && self.unanswered.splits(&session.id) {
+            self.focus.owed = true;
+            return None;
+        }
         self.tell(view, on)
     }
 
@@ -237,6 +242,19 @@ impl Accord {
     /// The window of `block` has the focus, which it was given here.
     pub(in crate::daemon) fn gave_focus(&mut self, block: &str) {
         self.focus.seen = Some(block.into());
+    }
+
+    /// A window was moved, and the focus is on that of `on` by now, which the window manager may
+    /// have passed it to.
+    pub(in crate::daemon) fn moved(&mut self, view: View, on: Option<&String>) {
+        let held = on.and_then(|on| view.sessions.holding(on));
+        if held.is_some_and(|(session, _)| self.unanswered.splits(&session.id)) {
+            // It isn't the user's pick over the pane that Rex is yet to make.
+            self.focus.owed |= self.focus.seen.as_ref() != on;
+            self.focus.seen = on.cloned();
+            return;
+        }
+        self.look_again(on);
     }
 
     /// `on` is the focused block, as of a look that no event called for. Once another gets the

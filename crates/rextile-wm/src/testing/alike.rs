@@ -30,7 +30,8 @@ const TABS: [&str; 2] = ["rex-0000000e-0000000a", "rex-0000000e-0000000b"];
 fn new_class() -> String {
     static OPENED: AtomicUsize = AtomicUsize::new(0);
     let n = OPENED.fetch_add(1, Ordering::Relaxed);
-    block_class(&format!("block:twin{n}"))
+    // Nor in another test, which has a process of its own.
+    block_class(&format!("block:twin{}-{n}", std::process::id()))
 }
 
 /// Windows, tabs and the focus end up in `real` as in the fake.
@@ -48,14 +49,26 @@ pub fn does_as_the_fake<W: ByHand>(tc: &hegel::TestCase, real: &W) {
 
         for _ in 0..tc.draw(integers::<usize>().min_value(4).max_value(STEPS)) {
             let what = [
-                "spawn", "spawn", "show", "show", "hide", "move", "close", "focus", "take out",
+                "spawn",
+                "spawn",
+                "show",
+                "show",
+                "hide",
+                "move",
+                "close",
+                "focus",
+                "take out",
                 "release",
+                "focus there",
             ];
             let what = tc.draw(sampled_from(what.to_vec()));
             let tab = tc.draw(sampled_from(TABS.to_vec()));
             let open = fake.open();
             if open.is_empty()
-                && matches!(what, "move" | "close" | "focus" | "take out" | "release")
+                && matches!(
+                    what,
+                    "move" | "close" | "focus" | "focus there" | "take out" | "release"
+                )
             {
                 continue;
             }
@@ -76,6 +89,17 @@ pub fn does_as_the_fake<W: ByHand>(tc: &hegel::TestCase, real: &W) {
         }
     });
 }
+
+/// A window moved into a tab on screen without one gets the focus only once it is given.
+pub const INTO_AN_EMPTY_TAB: &[(&str, usize, usize)] = &[
+    ("show", 0, 0),
+    ("spawn", 0, 1),
+    ("move", 0, 0),
+    ("focus there", 0, 0),
+    // As it was, for the next test.
+    ("close", 0, 0),
+    ("hide", 0, 0),
+];
 
 /// These steps too: what to do, with which window by number, and in which of [`TABS`].
 pub async fn follows_the_fake<W: ByHand>(real: &W, steps: &[(&str, usize, usize)]) {
@@ -139,10 +163,16 @@ async fn step<W: ByHand>(
             "move" => wm.move_to(address, tab).await.unwrap(),
             "close" => wm.close(address).await.unwrap(),
             "release" => wm.release(address).await.unwrap(),
-            // The daemon does so on screen only.
+            "focus there" => {
+                let home = window.as_ref().and_then(|w| w.hidden.as_deref());
+                if let Some(home) = home {
+                    wm.focus_on_screen(home, address).await.unwrap();
+                }
+            }
+            // The daemon focuses one in no tab only where the user is.
             _ => {
                 let home = window.as_ref().and_then(|w| w.hidden.clone());
-                if fake.shown() == home {
+                if home.is_some() || fake.shown().is_none() {
                     wm.give_focus(address).await.unwrap();
                 }
             }

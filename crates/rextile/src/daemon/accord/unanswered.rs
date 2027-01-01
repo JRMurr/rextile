@@ -88,6 +88,12 @@ impl Unanswered {
         self.focusing(session).is_some()
     }
 
+    /// Whether a pane that Rex is yet to make gets the focus in a session.
+    pub(super) fn splits(&self, session: &str) -> bool {
+        let last = self.focusing(session);
+        last.is_some_and(|sent| matches!(sent.ask, Ask::Split))
+    }
+
     /// The block that a session was last sent to focus, unless a pane that Rex is yet to make gets
     /// the focus.
     pub(super) fn focused(&self, session: &str) -> Option<&String> {
@@ -138,7 +144,6 @@ impl Accord {
         match &ask {
             // What Rex has there from here on, if nothing else moves it.
             Ask::Focus(focusing) => self.focus.agree(&focusing.tab, &focusing.block),
-            Ask::Split => self.waive(),
             Ask::Arrange(tab) | Ask::Rearrange(tab) | Ask::Drop { tab, .. } => {
                 self.changed_by_hand(tab);
             }
