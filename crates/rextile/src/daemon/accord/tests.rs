@@ -731,13 +731,6 @@ impl<'a> World<'a> {
     /// What may happen next; `None` if what was drawn can't.
     fn draw(&self, tc: &hegel::TestCase) -> Option<Step> {
         let tab = || tc.draw_silent(gs::integers::<usize>().max_value(1));
-        let step = self.draw_any(tc, tab)?;
-        // TODO: both sides can disagree after these, if Rex is yet to answer a drop.
-        let goes_wrong = matches!(step, Step::Show(_) | Step::Zoom | Step::Drop(..));
-        (!goes_wrong || self.accord.staying().is_empty()).then_some(step)
-    }
-
-    fn draw_any(&self, tc: &hegel::TestCase, tab: impl Fn() -> usize) -> Option<Step> {
         Some(match tc.draw_silent(gs::integers::<u8>().max_value(17)) {
             kind @ 0..=7 => Step::Comes(COMING[usize::from(kind) % COMING.len()]),
             8 => Step::Show(tab()),
@@ -868,11 +861,28 @@ impl<'a> World<'a> {
         self.last = changes.then_some(Last::Zoomed(block, zoom));
     }
 
+    fn is_quiet(&self) -> bool {
+        self.events.is_empty()
+            && self.requests.is_empty()
+            && self.answers.is_empty()
+            && self.news.is_empty()
+    }
+
+    /// The daemon looks at everything anew once nothing is on its way, as if no event had told
+    /// of it.
+    fn look(&mut self) {
+        self.told(Told::Zoomed);
+    }
+
     /// Everything that is on its way comes, what comes `first` before all else.
     fn settle(&mut self, first: usize) {
         for _ in 0..ENDLESS {
             let mut order = (0..COMING.len()).map(|n| COMING[(first + n) % COMING.len()]);
-            if !order.any(|coming| self.deliver(coming)) {
+            if order.any(|coming| self.deliver(coming)) {
+                continue;
+            }
+            self.look();
+            if self.is_quiet() {
                 return;
             }
         }
@@ -1021,6 +1031,13 @@ fn both_sides_agree_after() {
                 vec![Drop(one(), 1)],
                 quiet(),
                 vec![Split(0), Comes(Request), Comes(Answer)],
+            ],
+        ),
+        (
+            "a zoom of a pane dropped into a tab shown since, before Rex took the drop",
+            vec![
+                vec![Comes(Event), Drop(one(), 1), Show(0)],
+                vec![Comes(Event), Comes(Event), Show(1), Zooms],
             ],
         ),
         (

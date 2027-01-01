@@ -15,12 +15,14 @@ pub enum Kind {
     GetWorkspaces = 1,
     Subscribe = 2,
     GetTree = 4,
+    SendTick = 10,
     GetBindingState = 12,
 }
 
 pub const WORKSPACE_EVENT: u32 = 0x8000_0000;
 pub const WINDOW_EVENT: u32 = 0x8000_0003;
 pub const BINDING_EVENT: u32 = 0x8000_0005;
+pub const TICK_EVENT: u32 = 0x8000_0007;
 
 #[derive(Debug, PartialEq)]
 pub struct Message {

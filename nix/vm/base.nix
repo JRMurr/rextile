@@ -193,11 +193,29 @@ in
         machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks; : > /tmp/menu-entries\"")
         rextile(f"{flags} {command}")
 
+    # What a check fails with while the window or block it looks at is yet to be there.
+    NOT_YET = (AttributeError, KeyError, TypeError, StopIteration)
+
     def wait_for(check, what, timeout=10):
         deadline = time.monotonic() + timeout * PATIENCE
-        while not check():
-            assert time.monotonic() < deadline, f"timed out waiting for {what}"
+
+        def holds():
+            try:
+                return check(), None
+            except NOT_YET as missing:
+                return False, missing
+
+        while True:
+            held, missing = holds()
+            if held:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"timed out waiting for {what}") from missing
             time.sleep(POLL)
+
+    def at_rest():
+        """Until the daemon took in all that Rex and the window manager told, and did what that takes."""
+        machine.succeed(f"as-user rextile settle --timeout {30 * PATIENCE}")
 
     def wait_for_daemon():
         machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * PATIENCE)

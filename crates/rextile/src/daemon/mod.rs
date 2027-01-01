@@ -28,6 +28,7 @@ pub mod rig;
 mod send;
 mod serve;
 mod sessions;
+mod settle;
 mod state;
 mod zoom;
 
@@ -68,6 +69,7 @@ use rex_client::event::Event as RexEvent;
 use rextile_ipc as ipc;
 use rextile_ipc::call::Call;
 use sessions::Sessions;
+use settle::Settling;
 
 const TICK: Duration = Duration::from_secs(1);
 /// Events a slow follower may fall behind by before it misses some.
@@ -93,6 +95,8 @@ struct Daemon {
     floated: Floated,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
+    /// The windows asked to close that are there still, by address.
+    closing: BTreeSet<String>,
     /// Blocks whose program ran since their tab was last shown, or whose pane kept ending. A
     /// program that quit, or whose window can't be told for its block's, isn't run again until
     /// then.
@@ -121,6 +125,7 @@ struct Daemon {
     changes: Changes,
     bare: Option<Bare>,
     notifier: Notifier,
+    settling: Settling,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -165,6 +170,7 @@ async fn run_in(
     let mut wm_events = wm.events().await?;
     let (finished, mut runs) = mpsc::unbounded_channel();
     let (led, mut leads) = mpsc::unbounded_channel();
+    let (asked, mut requests) = mpsc::unbounded_channel();
     let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
 
     let mut daemon = Daemon {
@@ -178,6 +184,7 @@ async fn run_in(
         floated: Floated::default(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
+        closing: BTreeSet::new(),
         ran: BTreeSet::new(),
         endings: Endings::default(),
         prompts: Prompts::default(),
@@ -196,6 +203,7 @@ async fn run_in(
         changes: Changes::default(),
         bare: None,
         notifier,
+        settling: Settling::default(),
     };
     daemon.check_binds().await;
     daemon.install().await?;
@@ -208,35 +216,64 @@ async fn run_in(
     loop {
         tokio::select! {
             told = news.recv() => {
-                let (host, news) = told.context("the hosts' readers stopped")?;
-                logged(daemon.news(&host, news).await);
+                match told.context("the hosts' readers stopped")? {
+                    (host, News::Marked(mark)) => daemon.settling.host_marked(&host, mark),
+                    (host, news) => {
+                        daemon.settling.took();
+                        logged(daemon.news(&host, news).await);
+                    }
+                }
             }
             event = wm_events.next() => {
-                let event = event?.context("lost the window manager")?;
-                daemon.check_binds().await;
-                logged(daemon.wm_event(event).await);
+                match event?.context("lost the window manager")? {
+                    Event::Marked(mark) => daemon.settling.wm_marked(mark),
+                    event => {
+                        daemon.settling.took();
+                        daemon.check_binds().await;
+                        logged(daemon.wm_event(event).await);
+                    }
+                }
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
-                if let Err(err) = daemon.serve(stream).await {
+                serve::read(stream, asked.clone());
+            }
+            Some(asked) = requests.recv() => {
+                if let Err(err) = daemon.serve(asked).await {
                     eprintln!("rextile: CLI request: {err:#}");
                 }
             }
-            Some(finished) = runs.recv() => daemon.finish(finished).await,
-            Some(led) = leads.recv() => daemon.led(led).await,
-            Some(done) = daemon.changes.next() => daemon.changed(done).await,
-            Some(block) = daemon.notifier.clicked() => logged(daemon.go_to(&block).await),
+            Some(finished) = runs.recv() => {
+                daemon.settling.took();
+                daemon.finish(finished).await;
+            }
+            Some(led) = leads.recv() => {
+                daemon.settling.took();
+                daemon.led(led).await;
+            }
+            Some(done) = daemon.changes.next() => {
+                daemon.settling.took();
+                daemon.changed(done).await;
+            }
+            Some(block) = daemon.notifier.clicked() => {
+                daemon.settling.took();
+                logged(daemon.go_to(&block).await);
+            }
             // Published below.
             _ = daemon.forwards.changed() => {}
+            // It looks below.
+            () = daemon.settling.quiet() => daemon.settling.waited(),
             _ = tick.tick() => {
                 daemon.check_binds().await;
                 daemon.decline_late();
                 if daemon.expire() {
+                    daemon.settling.took();
                     logged(daemon.sync().await);
                 }
             }
         }
         daemon.publish();
+        daemon.rest().await;
     }
 }
 
@@ -303,14 +340,19 @@ impl Daemon {
                 );
                 if let Some(followed) = self.hosts.hosts.get_mut(host) {
                     followed.control = None;
+                    followed.away = true;
                 }
                 self.prompts.forget(host);
                 return Ok(());
             }
             News::Unreachable(reason) => {
                 eprintln!("rextile: can't reach {}: {reason}", self.name(host));
+                if let Some(followed) = self.hosts.hosts.get_mut(host) {
+                    followed.away = true;
+                }
                 return Ok(());
             }
+            News::Marked(_) => return Ok(()),
             News::Block(event) => {
                 if let RexEvent::Block { block, .. } = RexEvent::of(&event) {
                     self.report(block.raw);
@@ -423,6 +465,7 @@ impl Daemon {
             return;
         };
         followed.control = Some(up.control);
+        followed.away = false;
         followed.machine = up.machine;
         followed.loaded |= up.sessions.is_some();
         // Before any window is judged: one may belong to a host not read yet.
@@ -633,6 +676,9 @@ impl Daemon {
             .filter_map(|c| class_block(&c.class))
             .collect();
         self.spawning.retain(|block, _| !open.contains(block));
+        let windows = &self.windows;
+        self.closing
+            .retain(|address| windows.iter().any(|w| w.address == *address));
         self.give_up(&open);
 
         let sessions: Vec<Session> = self.sessions.values().cloned().collect();
@@ -804,7 +850,10 @@ impl Daemon {
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
-            Action::Close { address } => self.wm.close(&address).await?,
+            Action::Close { address } => {
+                self.wm.close(&address).await?;
+                self.closing.insert(address);
+            }
             Action::Move { address, workspace } => {
                 self.wm.move_to(&address, &workspace).await?;
                 self.look_again().await?;

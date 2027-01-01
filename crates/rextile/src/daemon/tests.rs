@@ -39,6 +39,20 @@ async fn a_refused_host_list_leaves_local_sessions_working() {
     assert!(!rig.daemon.is_finished(), "the daemon stopped");
 }
 
+/// A client that connects and is yet to send its request holds up no other.
+#[tokio::test]
+async fn a_client_yet_to_ask_leaves_commands_prompt() {
+    let rig = Rig::start("silent-client", one_session).await;
+    rig.settle().await;
+
+    let _silent = tokio::net::UnixStream::connect(rextile_ipc::socket().unwrap())
+        .await
+        .unwrap();
+    moment().await;
+    let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+    listed.expect("a prompt answer").unwrap();
+}
+
 /// A host that stops answering mid-read doesn't hold up commands on local sessions.
 #[tokio::test]
 async fn a_silent_host_leaves_local_commands_prompt() {
@@ -1658,6 +1672,18 @@ async fn a_zoom_that_rex_refuses_is_undone() {
 
     rig.wm.zoom_by_hand(BLOCK, Zoom::In);
     fills(&rig, &rexs, None).await;
+}
+
+/// Once it is quiet, the daemon looks at everything anew.
+#[tokio::test]
+async fn a_zoom_that_no_event_told_of_reaches_rex() {
+    let (rig, rexs) = zooming("zoom-untold", None).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    fills(&rig, &rexs, None).await;
+
+    rig.wm.zoom_untold(BLOCK, Zoom::In);
+    rig.wm.tell(Event::Other);
+    fills(&rig, &rexs, Some(BLOCK)).await;
 }
 
 /// Rex zooms it only once the action is over.

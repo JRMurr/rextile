@@ -12,6 +12,7 @@ use crate::model::{Direction, Half, Intent, Tree, block_class, class_block};
 const SCRIPT: &str = include_str!("arrange.lua");
 const SCRIPT_FILE: &str = "rextile-layout.lua";
 const EVENT_PREFIX: &str = "rextile>>";
+const MARK: &str = "mark";
 
 /// Read a `custom` event's data; `None` if it isn't ours.
 pub fn parse(data: &str) -> Option<Intent> {
@@ -54,6 +55,13 @@ pub enum Told {
     FloatDropped(String),
     /// A window of ours went to another workspace, and the user doesn't hold it.
     Moved(String),
+    /// The daemon's own mark.
+    Marked(u64),
+}
+
+/// The data of the event that a mark comes back as.
+pub fn mark(mark: u64) -> String {
+    format!("{EVENT_PREFIX}{MARK} {mark}")
 }
 
 pub fn told(data: &str) -> Option<Told> {
@@ -63,6 +71,7 @@ pub fn told(data: &str) -> Option<Told> {
         ["drop", class] => class_block(class).map(Told::Dropped),
         ["float", class] => class_block(class).map(Told::FloatDropped),
         ["moved", address] => Some(Told::Moved(address.into())),
+        [MARK, mark] => mark.parse().ok().map(Told::Marked),
         _ => None,
     }
 }

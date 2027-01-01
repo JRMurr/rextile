@@ -13,9 +13,20 @@ def tab_name(workspace):
     return workspace.removeprefix(SPECIAL) if workspace.startswith(SPECIAL) else None
 
 
+def asked_at_once(*what):
+    """The answers to several questions, as of one moment."""
+    answers = machine.succeed(f"as-user hyprctl -j --batch '{' ; '.join(what)}'")
+    decoder, at, read = json.JSONDecoder(), 0, []
+    for _ in what:
+        answer, at = decoder.raw_decode(answers, len(answers) - len(answers[at:].lstrip()))
+        read.append(answer)
+    return read
+
+
 def windows():
-    monitors = {m["id"]: m for m in asked("monitors")}
-    active = asked("activewindow").get("address")
+    monitors, active, clients = asked_at_once("monitors", "activewindow", "clients")
+    monitors = {m["id"]: m for m in monitors}
+    active = active.get("address")
 
     def window(client):
         of = monitors[client["monitor"]]
@@ -34,7 +45,7 @@ def windows():
             ),
         )
 
-    return {c["class"]: window(c) for c in asked("clients")}
+    return {c["class"]: window(c) for c in clients}
 
 
 def outputs():

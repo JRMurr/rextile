@@ -68,8 +68,6 @@ struct Rex(Arc<Mutex<Held>>);
 
 struct Held {
     model: Model,
-    /// How many requests came, of any kind.
-    requests: usize,
     /// How many changes were asked for, taken or not. The focus is none.
     asked: usize,
     /// The blocks Rex was asked to focus.
@@ -105,10 +103,6 @@ impl Rex {
         std::mem::take(&mut self.0.lock().unwrap().focused)
     }
 
-    fn requests(&self) -> usize {
-        self.0.lock().unwrap().requests
-    }
-
     fn asked(&self) -> usize {
         self.0.lock().unwrap().asked
     }
@@ -124,7 +118,6 @@ impl Rex {
 
     fn answer_late(&self, method: &str, payload: &Value) -> Answer {
         log(|| format!("Rex is asked {method} {payload}"));
-        self.0.lock().unwrap().requests += 1;
         if method == "client.action" {
             let held = &mut *self.0.lock().unwrap();
             let time = held.action.take().unwrap_or_default();
@@ -199,7 +192,6 @@ async fn start(name: &str) -> (Rig, Rex) {
 async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
     let rex = Rex(Arc::new(Mutex::new(Held {
         model,
-        requests: 0,
         asked: 0,
         focused: Vec::new(),
         line: Line::Up,
@@ -351,12 +343,11 @@ const SLOW: Duration = Duration::from_millis(400);
 /// How long the daemon may take, by its clock: windows may not open, and Rex may be away.
 const LONGEST: Duration = Duration::from_secs(30);
 
-/// Wait until the windows are as Rex has them, and it is asked for nothing more.
+/// Wait until the daemon is at rest. The windows are as Rex has them then.
 async fn settled(rig: &Rig, rex: &Rex) {
     let clock = rig.clock.as_ref().expect("a stopped clock");
     let deadline = tokio::time::Instant::now() + LONGEST;
-    // How many requests Rex had as the windows were like that.
-    let mut alike = None;
+    let mut settle = tokio::spawn(send(&Request::Settle));
     loop {
         assert!(!rig.daemon.is_finished(), "the daemon stopped");
         // However long it takes them.
@@ -366,27 +357,26 @@ async fn settled(rig: &Rig, rex: &Rex) {
         while rig.wm.going() > 0 {
             rig.wm.depart(0);
         }
-        let listed = send(&Request::Ls).await;
-        if rig.wm.coming() + rig.wm.going() > 0 {
-            continue;
-        }
-        let differs = differs(&rig.wm, &rex.model());
-        // It answers any within a tick.
-        let requests = differs.is_none().then(|| rex.requests());
-        if requests.is_some() {
-            listed.unwrap();
-            if alike == requests {
-                return;
-            }
-        }
-        alike = requests;
-        let why = differs.as_deref().unwrap_or("Rex is asked on and on");
-        assert!(tokio::time::Instant::now() < deadline, "{why}");
         for _ in 0..TICK_MOMENTS {
             moment().await;
         }
+        if settle.is_finished() {
+            // Its socket may have been another daemon's, which was stopped.
+            match (&mut settle).await.unwrap() {
+                Ok(_) => break,
+                Err(_) => settle = tokio::spawn(send(&Request::Settle)),
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let why = send(&Request::Unsettled).await;
+            panic!("the daemon is not at rest: {why:?}");
+        }
         // It may take the daemon to give up on something.
         clock.pass(TICK).await;
+    }
+
+    if let Some(differs) = differs(&rig.wm, &rex.model()) {
+        panic!("the daemon is at rest, but {differs}");
     }
 }
 

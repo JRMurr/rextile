@@ -395,6 +395,10 @@ impl Wm for Hypr {
         let (read, _) = socket.into_split();
         Ok(Box::new(Events::new(read)))
     }
+
+    async fn mark(&self, mark: u64) -> Result<()> {
+        self.dispatch(&emit(&layout::mark(mark))).await
+    }
 }
 
 pub struct Events<R = OwnedReadHalf> {
@@ -453,6 +457,7 @@ fn parse(line: &str) -> Event {
             Some(Told::Dropped(block)) => Event::PaneDropped { block },
             Some(Told::FloatDropped(block)) => Event::FloatDropped { block },
             Some(Told::Moved(address)) => Event::WindowMoved { address },
+            Some(Told::Marked(mark)) => Event::Marked(mark),
             None => layout::parse(args).map_or(Event::Other, Event::Arranged),
         },
         "fullscreen" => Event::Zoomed,
@@ -486,6 +491,11 @@ fn special(name: &str) -> String {
 
 fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
+}
+
+/// Lua that sends a `custom` event with this data.
+fn emit(data: &str) -> String {
+    format!("hl.dsp.event({})", lua_string(data))
 }
 
 fn enter_submap(name: &str) -> String {
@@ -860,6 +870,11 @@ mod tests {
         );
         assert_eq!(parse("custom>>rextile>>float firefox"), Event::Other);
         assert_eq!(parse("custom>>rextile>>pong B,C"), Event::Other);
+        assert_eq!(parse("custom>>rextile>>mark 7"), Event::Marked(7));
+        assert_eq!(
+            parse(&format!("custom>>{}", layout::mark(7))),
+            Event::Marked(7)
+        );
         assert_eq!(parse("configreloaded>>"), Event::ConfigReloaded);
         assert_eq!(parse("fullscreen>>1"), Event::Zoomed);
     }

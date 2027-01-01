@@ -418,8 +418,8 @@ pkgs.testers.runNixOSTest {
     with subtest("an updated rextile-term takes over the open panes"):
         old = process()
         machine.succeed("as-user systemctl --user restart rextile")
-        wait_for(lambda: listed("work"), "the daemon")
-        time.sleep(SLOW)
+        wait_for_daemon()
+        at_rest()
         assert process() == old, "a restart alone replaces it"
 
         unit = machine.succeed("as-user systemctl --user cat rextile")

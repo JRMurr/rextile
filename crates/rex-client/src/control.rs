@@ -21,7 +21,27 @@ const CLIENT_NAME: &str = "rextile";
 /// Calls a block's own method by its short name, whichever creator made the block.
 const BLOCK_METHOD: &str = "block.method";
 
+/// The method a mark is sent as: any that changes nothing and answers at once.
+const MARK_METHOD: &str = "server.status";
+/// The type of the event a mark comes back as, which is none of Rex's.
+pub(crate) const MARKED: &str = "marked";
+
 type Reply = oneshot::Sender<Result<Value>>;
+
+/// Who waits for the response to a request.
+enum Asker {
+    Caller(Reply),
+    /// A mark, to come back among the events.
+    Mark(u64),
+}
+
+impl Asker {
+    fn fail(self) {
+        if let Self::Caller(reply) = self {
+            let _ = reply.send(Err(Lost.into()));
+        }
+    }
+}
 
 /// What a client connects as.
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +75,7 @@ pub struct Block {
 /// Calls methods on a Rex server. Cheap to clone; all clones share one connection.
 #[derive(Clone)]
 pub struct Control {
-    requests: mpsc::Sender<(String, Value, Reply)>,
+    requests: mpsc::Sender<(String, Value, Asker)>,
 }
 
 impl Control {
@@ -74,10 +94,10 @@ impl Control {
         let greet = |websocket| greet(websocket, role);
         let mut websocket = server.reach(PATH, PROTOCOL, greet).await?;
 
-        let (requests, mut pending_requests) = mpsc::channel::<(String, Value, Reply)>(16);
+        let (requests, mut pending_requests) = mpsc::channel::<(String, Value, Asker)>(16);
         tokio::spawn(async move {
             // In order, for the calls to fail in the same one each time.
-            let mut pending: BTreeMap<String, Reply> = BTreeMap::new();
+            let mut pending: BTreeMap<String, Asker> = BTreeMap::new();
             let mut next_id = 0u64;
             let mut heartbeat = Heartbeat::new();
             loop {
@@ -91,15 +111,15 @@ impl Control {
                         }
                     }
                     request = pending_requests.recv() => {
-                        let Some((method, payload, reply)) = request else { break };
+                        let Some((method, payload, asker)) = request else { break };
                         next_id += 1;
                         let id = next_id.to_string();
                         let message = json!({"type": "request", "id": id, "method": method, "payload": payload});
                         if websocket.send(Message::text(message.to_string())).await.is_err() {
-                            let _ = reply.send(Err(Lost.into()));
+                            asker.fail();
                             break;
                         }
-                        pending.insert(id, reply);
+                        pending.insert(id, asker);
                     }
                     message = websocket.next() => {
                         let Some(Ok(message)) = message else { break };
@@ -116,14 +136,20 @@ impl Control {
                             continue;
                         }
 
-                        let Some(reply) = response["id"].as_str().and_then(|id| pending.remove(id)) else { continue };
-                        let _ = reply.send(result(response));
+                        let Some(asker) = response["id"].as_str().and_then(|id| pending.remove(id)) else { continue };
+                        match (asker, &events) {
+                            (Asker::Caller(reply), _) => drop(reply.send(result(response))),
+                            (Asker::Mark(mark), Some(events)) => {
+                                let _ = events.send(json!({"type": MARKED, "payload": {"mark": mark}}));
+                            }
+                            (Asker::Mark(_), None) => {}
+                        }
                     }
                 }
             }
 
-            for (_, reply) in pending {
-                let _ = reply.send(Err(Lost.into()));
+            for (_, asker) in pending {
+                asker.fail();
             }
         });
 
@@ -149,7 +175,7 @@ impl Control {
         let (reply, response) = oneshot::channel();
         let method = method.to_string();
         self.requests
-            .send((method.clone(), payload, reply))
+            .send((method.clone(), payload, Asker::Caller(reply)))
             .await
             .map_err(|_| Lost)?;
 
@@ -157,6 +183,15 @@ impl Control {
             let value = response.await.map_err(|_| Lost)??;
             serde_json::from_value(value).with_context(|| format!("reading {method} result"))
         })
+    }
+
+    /// Have an [`Event::Marked`] come among the events, after every one that Rex sent before it
+    /// took this. None comes if the connection drops first.
+    ///
+    /// [`Event::Marked`]: crate::event::Event::Marked
+    pub async fn mark(&self, mark: u64) -> Result<()> {
+        let request = (MARK_METHOD.to_string(), json!({}), Asker::Mark(mark));
+        Ok(self.requests.send(request).await.map_err(|_| Lost)?)
     }
 
     /// Call one of a terminal block's own methods, such as `write`.

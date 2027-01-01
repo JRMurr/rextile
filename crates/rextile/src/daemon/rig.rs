@@ -155,6 +155,16 @@ impl Rig {
         self.restart().await;
     }
 
+    /// Wait until the daemon is at rest, as it tells itself.
+    pub async fn settle(&self) {
+        let settled = tokio::time::timeout(PATIENCE, send(&Request::Settle)).await;
+        let Ok(settled) = settled else {
+            let why = send(&Request::Unsettled).await;
+            panic!("the daemon is not at rest: {why:?}");
+        };
+        settled.expect("the daemon to tell");
+    }
+
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
     pub async fn until(&self, check: impl Fn(&str) -> bool) {
         /// A slow Rex may be asked much, and that time costs nothing.
