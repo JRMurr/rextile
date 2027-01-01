@@ -13,7 +13,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::accord::{Accord, Answered, Ask, Change};
+use super::accord::{Accord, Answered, Ask, Change, Focusing};
 use super::arrange::{Rearranging, Relayed, Taken};
 use super::client_actions::Queue;
 use super::landing::MENU_CLOSES;
@@ -56,11 +56,8 @@ pub(super) struct Sent {
 /// What is to be done once Rex made a change, besides reading its session.
 pub(super) enum After {
     Nothing,
-    /// The user focused this block of this tab, by ID.
-    Focus {
-        tab: String,
-        block: String,
-    },
+    /// The user focused this.
+    Focus(Focusing),
     Split,
     Close,
     /// How to tile the block again.
@@ -91,7 +88,7 @@ pub(super) enum After {
 impl After {
     fn ask(&self) -> Ask {
         match self {
-            Self::Focus { block, .. } => Ask::Focus(block.clone()),
+            Self::Focus(focusing) => Ask::Focus(focusing.block.clone()),
             Self::Split => Ask::Split,
             Self::Relay(relayed) => relayed.ask(),
             Self::Rearrange(rearranging) => rearranging.ask(),
@@ -265,10 +262,8 @@ impl Daemon {
     pub(super) async fn changed(&mut self, done: Done) {
         let answered = self.accord.answered(done.change);
         let made = match done.after {
-            After::Focus { tab, block } => {
-                let told = self
-                    .focus_told(answered, (done.session, tab, block), done.answer)
-                    .await;
+            After::Focus(focusing) => {
+                let told = self.focus_told(answered, focusing, done.answer).await;
                 return logged(told);
             }
             After::Split => {
@@ -328,7 +323,7 @@ impl Daemon {
         };
 
         match after {
-            After::Focus { .. }
+            After::Focus(_)
             | After::Split
             | After::Relay(_)
             | After::Rearrange(_)
@@ -397,7 +392,7 @@ impl Daemon {
         unless_lost(self.refresh(host, session).await)?;
 
         match answered {
-            Answered::Last(Some(block)) => self.tell_block(block).await?,
+            Answered::Last(Some(block)) => self.tell_block(block).await,
             // It superseded what the user focused before.
             _ if answer.is_err() => self.tell_focus().await?,
             _ => {}

@@ -1,38 +1,48 @@
-//! What the windows, Rex and the user agree on. Pure: the daemon tells it what happened, and does
-//! what it says.
+//! What the windows, Rex and the user agree on: the focus, the zoom and the layout of each tab.
+//! Either side changes them at any time, and tells of it late or not at all.
+//!
+//! For each, it knows what both sides last agreed on, what Rex told since, and what Rex was sent
+//! and is yet to answer. What the user did applies at once, and isn't undone by older news from
+//! Rex: that is followed only where the user has changed nothing since.
+//!
+//! Pure: the daemon tells it what happened, and does what it says.
 
+mod focus;
+mod landing;
+mod layout;
 mod unanswered;
+mod view;
+mod zoom;
 
+pub(super) use focus::{Focusing, follow};
+pub(super) use landing::Land;
+pub(super) use layout::{Lay, Trees};
 pub(super) use unanswered::{Answered, Ask, Change};
+pub(super) use view::{View, Zooms};
+pub(super) use zoom::Zooming;
 
-use std::collections::BTreeMap;
-
+use focus::Focus;
 use unanswered::Unanswered;
+use zoom::Zoomed;
 
 #[derive(Default)]
 pub(super) struct Accord {
     unanswered: Unanswered,
-    /// The block to tell each session of once it answered what moves its focus.
-    waiting: BTreeMap<String, String>,
-    /// The focused window is yet to be told.
-    pub(super) owed: bool,
-    /// The user may have laid out more since Rex was sent what a new layout takes.
-    pub(super) rearranged_again: bool,
+    focus: Focus,
+    zoomed: Zoomed,
+    /// The block whose window the user drags now.
+    pub(super) dragged: Option<String>,
+    /// The trees that the window manager was last given.
+    laid_out: Trees,
+    /// The user changed a layout while the windows couldn't be compared with Rex.
+    compare_later: bool,
 }
 
 impl Accord {
-    /// Rex is to have the last word on the focus in a session.
-    pub(super) fn waive(&mut self, session: &str) {
-        self.owed = false;
-        self.waiting.remove(session);
-    }
-
-    /// Have a session told of `block` once it answered what it was sent last.
-    pub(super) fn wait(&mut self, session: &str, block: String) {
-        self.waiting.insert(session.into(), block);
-    }
-
-    pub(super) fn waiting(&self, session: &str) -> Option<&String> {
-        self.waiting.get(session)
+    /// The blocks whose window is to stay where it is: the user drags it, or dropped it where Rex
+    /// is yet to have it.
+    pub(super) fn staying(&self) -> Vec<String> {
+        let dragged = self.dragged.iter();
+        dragged.chain(self.unanswered.dropped()).cloned().collect()
     }
 }

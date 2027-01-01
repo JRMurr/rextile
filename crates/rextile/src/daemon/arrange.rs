@@ -123,8 +123,7 @@ impl Daemon {
     /// Read what the user changed where the window manager doesn't tell it, and have Rex follow.
     pub(super) async fn rearranged(&mut self) -> Result<()> {
         // What it would be compared with is yet to change.
-        if self.accord.is_rearranging() {
-            self.accord.rearranged_again = true;
+        if !self.accord.compares() {
             return Ok(());
         }
         for Rearranged { tab, was, now } in self.wm.rearranged().await? {
@@ -181,7 +180,7 @@ impl Daemon {
             }
         };
 
-        if !self.accord.is_rearranging() && std::mem::take(&mut self.accord.rearranged_again) {
+        if self.accord.compares_again() {
             self.rearranged().await?;
         }
         done
@@ -197,18 +196,15 @@ impl Daemon {
             ..
         } = rearranging;
         self.refresh(&host, &session).await?;
-        // Laid out so already, unless Rex made something else of it. The user may be moving on:
-        // sizing the windows again would fight them.
-        if self.trees().get(&tab) == Some(&Some(now.clone())) {
-            self.pushed.insert(tab, Some(now));
-        }
+        let rex = self.trees();
+        self.accord.laid_by_hand(&rex, tab, now);
         self.push().await;
         Ok(())
     }
 
     /// Undo a change that Rex didn't take: the windows were moved at once.
     async fn lay_out_again(&mut self, tab: &str) {
-        self.pushed.remove(tab);
+        self.accord.undo_layout(tab);
         self.push().await;
     }
 
@@ -288,7 +284,7 @@ impl Daemon {
             return Ok(());
         }
         unless_lost(self.reread(intent).await)?;
-        self.accord.owed = true;
+        self.accord.owe_focus();
         self.sync().await
     }
 }

@@ -67,7 +67,7 @@ impl Unanswered {
         change
     }
 
-    fn asks(&self) -> impl DoubleEndedIterator<Item = &Ask> {
+    fn asks(&self) -> impl Iterator<Item = &Ask> {
         self.sent.iter().map(|sent| &sent.ask)
     }
 
@@ -75,6 +75,47 @@ impl Unanswered {
     fn focusing(&self, session: &str) -> Option<&Sent> {
         let mut sent = self.sent.iter().rev();
         sent.find(|sent| sent.session == session && sent.ask.moves_focus())
+    }
+
+    /// Whether Rex is yet to answer what moves the focus in a session.
+    pub(super) fn focuses(&self, session: &str) -> bool {
+        self.focusing(session).is_some()
+    }
+
+    /// The block that a session was last sent to focus, unless a pane that Rex is yet to make gets
+    /// the focus.
+    pub(super) fn focused(&self, session: &str) -> Option<&String> {
+        match &self.focusing(session)?.ask {
+            Ask::Focus(block) => Some(block),
+            _ => None,
+        }
+    }
+
+    /// Whether Rex is yet to zoom what the user zoomed in a tab, or to restore it.
+    pub(super) fn zooms(&self, tab: &str) -> bool {
+        self.asks()
+            .any(|ask| matches!(ask, Ask::Zoom(at) if at == tab))
+    }
+
+    /// Whether Rex is yet to lay out a tab as the user did.
+    pub(super) fn arranges(&self, tab: &str) -> bool {
+        self.asks().any(|ask| match ask {
+            Ask::Arrange(at) | Ask::Rearrange(at) | Ask::Drop { tab: at, .. } => at == tab,
+            _ => false,
+        })
+    }
+
+    /// Whether Rex is yet to make a change that only the windows told of.
+    pub(super) fn rearranges(&self) -> bool {
+        self.asks().any(|ask| matches!(ask, Ask::Rearrange(_)))
+    }
+
+    /// The blocks whose window the user dropped where Rex is yet to have them.
+    pub(super) fn dropped(&self) -> impl Iterator<Item = &String> {
+        self.asks().filter_map(|ask| match ask {
+            Ask::Drop { block, .. } => Some(block),
+            _ => None,
+        })
     }
 
     /// Rex took in those before the last that moves the focus, and may have answered them already.
@@ -114,55 +155,12 @@ impl Accord {
             return Answered::Other;
         }
         self.unanswered.settle_focus(&session);
-        Answered::Last(self.waiting.remove(&session))
+        Answered::Last(self.focus.next(&session))
     }
 
     /// Whether a session is yet to be as Rex has it after what it was sent, besides its focus.
     pub(in crate::daemon) fn is_changing(&self, session: &str) -> bool {
         let mut sent = self.unanswered.sent.iter();
         sent.any(|sent| sent.session == session && !matches!(sent.ask, Ask::Focus(_)))
-    }
-
-    /// Whether Rex is yet to answer what moves the focus in a session.
-    pub(in crate::daemon) fn is_focusing(&self, session: &str) -> bool {
-        self.unanswered.focusing(session).is_some()
-    }
-
-    /// The block that a session was last sent to focus, unless a pane that Rex is yet to make gets
-    /// the focus.
-    pub(in crate::daemon) fn focusing(&self, session: &str) -> Option<&String> {
-        match &self.unanswered.focusing(session)?.ask {
-            Ask::Focus(block) => Some(block),
-            _ => None,
-        }
-    }
-
-    /// Whether Rex is yet to zoom what the user zoomed in a tab, or to restore it.
-    pub(in crate::daemon) fn is_zoomed_by_hand(&self, tab: &str) -> bool {
-        let mut asks = self.unanswered.asks();
-        asks.any(|ask| matches!(ask, Ask::Zoom(at) if at == tab))
-    }
-
-    /// Whether Rex is yet to lay out a tab as the user did.
-    pub(in crate::daemon) fn is_arranged_by_hand(&self, tab: &str) -> bool {
-        let by_hand = |ask: &Ask| match ask {
-            Ask::Arrange(at) | Ask::Rearrange(at) | Ask::Drop { tab: at, .. } => at == tab,
-            _ => false,
-        };
-        self.unanswered.asks().any(by_hand)
-    }
-
-    /// Whether Rex is yet to make a change that only the windows told of.
-    pub(in crate::daemon) fn is_rearranging(&self) -> bool {
-        let mut asks = self.unanswered.asks();
-        asks.any(|ask| matches!(ask, Ask::Rearrange(_)))
-    }
-
-    /// The blocks whose window the user dropped where Rex is yet to have them.
-    pub(in crate::daemon) fn dropped(&self) -> impl Iterator<Item = &String> {
-        self.unanswered.asks().filter_map(|ask| match ask {
-            Ask::Drop { block, .. } => Some(block),
-            _ => None,
-        })
     }
 }

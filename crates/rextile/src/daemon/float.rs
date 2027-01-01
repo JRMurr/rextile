@@ -9,8 +9,8 @@ use super::Daemon;
 use super::arrange::request;
 use super::change::{After, Outcome, Reveal};
 use crate::model::{
-    Area, Direction, Float, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, block_class,
-    class_block, workspace,
+    Area, Direction, Float, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, class_block,
+    workspace,
 };
 use crate::wm::Placed;
 
@@ -127,8 +127,7 @@ impl Daemon {
     }
 
     pub(super) fn window_of(&self, block: &str) -> Option<&Placed> {
-        let class = block_class(block);
-        self.windows.iter().find(|w| w.class == class)
+        self.view().window_of(block)
     }
 
     /// Float a session's block, or tile it if it floats.
