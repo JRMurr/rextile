@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
@@ -103,18 +103,42 @@ async fn stream_events(
     }
 }
 
-impl Daemon {
-    pub(super) async fn serve(&mut self, stream: UnixStream) -> Result<()> {
-        let (read, mut write) = stream.into_split();
+/// A CLI client that sent its request.
+pub(super) struct Asked {
+    line: String,
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    write: OwnedWriteHalf,
+}
+
+/// Read a client's request beside the daemon's loop, which one that is slow to ask would hold up.
+pub(super) fn read(stream: UnixStream, asked: mpsc::UnboundedSender<Asked>) {
+    tokio::spawn(async move {
+        let (read, write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
-        let line = tokio::time::timeout(REQUEST_TIMEOUT, lines.next_line())
-            .await
-            .context("timed out")??
-            .context("no request")?;
+        let line = tokio::time::timeout(REQUEST_TIMEOUT, lines.next_line()).await;
+        match line.context("timed out").and_then(|line| Ok(line?)) {
+            Ok(Some(line)) => drop(asked.send(Asked { line, lines, write })),
+            // It hung up.
+            Ok(None) => {}
+            Err(err) => eprintln!("rextile: CLI request: {err:#}"),
+        }
+    });
+}
+
+impl Daemon {
+    pub(super) async fn serve(&mut self, asked: Asked) -> Result<()> {
+        let Asked {
+            line,
+            lines,
+            mut write,
+        } = asked;
 
         let request = serde_json::from_str::<Request>(&line);
         // What only asks how things are changes nothing.
-        let asks = matches!(request, Ok(Request::Ls | Request::Settle | Request::Unsettled));
+        let asks = matches!(
+            request,
+            Ok(Request::Ls | Request::Settle | Request::Unsettled)
+        );
         if !asks {
             self.settling.took();
         }

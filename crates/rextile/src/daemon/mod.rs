@@ -170,6 +170,7 @@ async fn run_in(
     let mut wm_events = wm.events().await?;
     let (finished, mut runs) = mpsc::unbounded_channel();
     let (led, mut leads) = mpsc::unbounded_channel();
+    let (asked, mut requests) = mpsc::unbounded_channel();
     let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
 
     let mut daemon = Daemon {
@@ -235,7 +236,10 @@ async fn run_in(
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
-                if let Err(err) = daemon.serve(stream).await {
+                serve::read(stream, asked.clone());
+            }
+            Some(asked) = requests.recv() => {
+                if let Err(err) = daemon.serve(asked).await {
                     eprintln!("rextile: CLI request: {err:#}");
                 }
             }

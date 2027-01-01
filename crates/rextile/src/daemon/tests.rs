@@ -39,6 +39,20 @@ async fn a_refused_host_list_leaves_local_sessions_working() {
     assert!(!rig.daemon.is_finished(), "the daemon stopped");
 }
 
+/// A client that connects and is yet to send its request holds up no other.
+#[tokio::test]
+async fn a_client_yet_to_ask_leaves_commands_prompt() {
+    let rig = Rig::start("silent-client", one_session).await;
+    rig.settle().await;
+
+    let _silent = tokio::net::UnixStream::connect(rextile_ipc::socket().unwrap())
+        .await
+        .unwrap();
+    moment().await;
+    let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+    listed.expect("a prompt answer").unwrap();
+}
+
 /// A host that stops answering mid-read doesn't hold up commands on local sessions.
 #[tokio::test]
 async fn a_silent_host_leaves_local_commands_prompt() {
